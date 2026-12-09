@@ -48,3 +48,23 @@ pub fn semana_iso(segundos: u64) -> String {
     let (y, _, _) = civil_desde_dias(jueves);
     format!("{y:04}-W{:02}", (jueves - dias_desde_civil(y, 1, 1)) / 7 + 1)
 }
+
+/// Segundos Unix de `"AAAA-MM-DDTHH:MM:SS[.fracción]Z"` (RFC 3339 en UTC, como lo da Google).
+/// La fracción se descarta. `None` si no tiene esa forma exacta o es anterior a 1970.
+pub fn segundos_rfc3339(s: &str) -> Option<u64> {
+    let (dia, resto) = s.split_once('T')?;
+    let hora = resto.strip_suffix('Z')?;
+    let (hms, fraccion) = hora.split_once('.').unwrap_or((hora, "0"));
+    let b = hms.as_bytes();
+    let forma = b.len() == 8 && b[2] == b':' && b[5] == b':' && [0, 1, 3, 4, 6, 7].iter().all(|&i| b[i].is_ascii_digit());
+    if !es_dia_valido(dia) || !forma || fraccion.is_empty() || !fraccion.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n = |t: &str, r: std::ops::Range<usize>| t[r].parse::<i64>().unwrap_or(0);
+    let (h, mi, se) = (n(hms, 0..2), n(hms, 3..5), n(hms, 6..8));
+    if h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    let dias = dias_desde_civil(n(dia, 0..4), n(dia, 5..7), n(dia, 8..10));
+    u64::try_from(dias * 86_400 + h * 3600 + mi * 60 + se).ok()
+}

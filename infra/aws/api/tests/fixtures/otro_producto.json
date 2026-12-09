@@ -1,0 +1,16 @@
+{
+  "kind": "androidpublisher#subscriptionPurchaseV2",
+  "regionCode": "MX",
+  "startTime": "2026-11-26T10:00:00Z",
+  "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+  "latestOrderId": "GPA.0000-0000-0000-00004",
+  "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+  "lineItems": [
+    {
+      "productId": "otro_producto",
+      "expiryTime": "2026-12-26T10:00:00Z",
+      "autoRenewingPlan": { "autoRenewEnabled": true },
+      "offerDetails": { "basePlanId": "mensual" }
+    }
+  ]
+}

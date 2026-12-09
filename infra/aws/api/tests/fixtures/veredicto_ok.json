@@ -1,0 +1,19 @@
+{
+  "tokenPayloadExternal": {
+    "requestDetails": {
+      "requestPackageName": "com.limitcodev.bluetalk",
+      "timestampMillis": "1795651200000",
+      "requestHash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+    },
+    "appIntegrity": {
+      "appRecognitionVerdict": "PLAY_RECOGNIZED",
+      "packageName": "com.limitcodev.bluetalk",
+      "certificateSha256Digest": ["c2ludGV0aWNvLXNvbG8tcHJ1ZWJhcw"],
+      "versionCode": "1"
+    },
+    "deviceIntegrity": {
+      "deviceRecognitionVerdict": ["MEETS_BASIC_INTEGRITY", "MEETS_DEVICE_INTEGRITY"]
+    },
+    "accountDetails": { "appLicensingVerdict": "LICENSED" }
+  }
+}
