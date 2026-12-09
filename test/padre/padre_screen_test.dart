@@ -60,6 +60,50 @@ void main() {
     expect(find.text('¿Cuántas actividades hizo hoy?'), findsOneWidget);
   });
 
+  testWidgets('si la app pasa a segundo plano, la sesión se cierra',
+      (tester) async {
+    final prefs = await _prefsDeSesion();
+    final container = await pumpPadre(
+      tester,
+      home: PadreScreen(onSalir: () {}),
+      overrides: overridesDePadre(prefs),
+    );
+    await _entrar(tester);
+
+    // El adulto pulsa Inicio; un niño reabre la app desde Recientes.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(container.read(padreProvider), PadreVista.gate);
+    expect(find.text('Escribe tu código'), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+  });
+
+  testWidgets('ir a Ajustes desde el asistente de permisos no cierra la sesión',
+      (tester) async {
+    final prefs = await _prefsDeSesion();
+    final container = await pumpPadre(
+      tester,
+      home: PadreScreen(onSalir: () {}),
+      overrides: overridesDePadre(prefs),
+    );
+    await _entrar(tester);
+
+    container.read(padreProvider.notifier).permitirSalida();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
+
+    // El permiso vale una sola salida: la siguiente vuelve a cerrar.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(container.read(padreProvider), PadreVista.gate);
+  });
+
   testWidgets('salir del modo padre cierra la sesión y el gate pide el PIN',
       (tester) async {
     final prefs = await _prefsDeSesion();

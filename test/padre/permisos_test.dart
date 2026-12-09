@@ -477,8 +477,8 @@ void main() {
     });
 
     testWidgets(
-        'si el adulto revoca un permiso fuera de la app, el panel sigue '
-        'abierto', (tester) async {
+        'si el adulto revoca un permiso fuera de la app, al volver pide el '
+        'PIN y el panel no se bloquea por el permiso', (tester) async {
       final prefs = await prefsDeSesion();
       final avisos = _PermisosFalsos(
         avisos: EstadoPermiso.concedido,
@@ -504,6 +504,9 @@ void main() {
           .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
 
+      // Salió con Inicio, no desde el asistente: la sesión se cerró.
+      expect(find.byType(NavigationBar), findsNothing);
+      await entrar(tester);
       expect(find.byType(NavigationBar), findsOneWidget,
           reason: 'un permiso opcional no puede cerrar el panel');
       expect(find.textContaining('Todavía no se puede avanzar'), findsNothing);

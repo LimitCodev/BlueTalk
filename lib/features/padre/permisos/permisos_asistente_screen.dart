@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/widgets/section_header.dart';
 import '../filtro_web/filtro_web_controller.dart';
 import '../monitoreo/uso_telefono_controller.dart';
+import '../padre_controller.dart';
 import 'permiso_model.dart';
 import 'permisos_controller.dart';
 
@@ -44,6 +45,7 @@ class _PermisosAsistenteScreenState
   /// Petición concreta para cada permiso.
   Future<void> _pedir(PermisoId id) async {
     final gateway = ref.read(permisosGatewayProvider);
+    ref.read(padreProvider.notifier).permitirSalida();
     switch (id) {
       case PermisoId.avisos:
         await gateway.pedirAvisos();

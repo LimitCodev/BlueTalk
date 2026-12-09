@@ -76,9 +76,9 @@ class _PadreScreenState extends ConsumerState<PadreScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Volvemos de una pantalla de Android: alguien pudo conceder o
-    // revocar un permiso con la app en segundo plano.
+    // Al volver se releen los permisos; al irse, la sesión se cierra.
     if (state == AppLifecycleState.resumed) ref.invalidate(permisosProvider);
+    ref.read(padreProvider.notifier).cicloDeVida(state);
   }
 
   void _salir() {

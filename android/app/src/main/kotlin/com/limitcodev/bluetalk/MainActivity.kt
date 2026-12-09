@@ -1,10 +1,11 @@
 package com.limitcodev.bluetalk
 
 import android.content.Intent
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 
-class MainActivity : FlutterActivity() {
+// FragmentActivity: local_auth la exige para la huella o el rostro.
+class MainActivity : FlutterFragmentActivity() {
     private var canalesEdicion: CanalesEdicion? = null
     private var permisos: PermisosChannel? = null
 

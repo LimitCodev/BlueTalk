@@ -1,3 +1,5 @@
+import 'dart:ui' show AppLifecycleState;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'gate/gate_controller.dart';
@@ -24,6 +26,22 @@ class PadreController extends Notifier<PadreVista> {
 
   /// Lo llama el gate tras validar el PIN o la huella.
   void entrar() => state = PadreVista.resumen;
+
+  bool _salidaPermitida = false;
+
+  /// La app va a abrir una pantalla de Android (permisos): al volver, la
+  /// sesión sigue abierta.
+  void permitirSalida() => _salidaPermitida = true;
+
+  /// Si la app pasa a segundo plano por otra razón (Inicio, Recientes), la
+  /// sesión se cierra: quien la reabra encuentra el gate, no el panel.
+  void cicloDeVida(AppLifecycleState estado) {
+    if (estado == AppLifecycleState.resumed) _salidaPermitida = false;
+    final enSesion = state != PadreVista.gate && state != PadreVista.legal;
+    if (estado == AppLifecycleState.paused && enSesion && !_salidaPermitida) {
+      cerrarSesion();
+    }
+  }
 
   /// Cierra la sesión: vuelve al gate y obliga a escribir el PIN otra vez.
   void cerrarSesion() {
