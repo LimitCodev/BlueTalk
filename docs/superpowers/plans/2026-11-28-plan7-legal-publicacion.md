@@ -451,7 +451,7 @@ Capturas, en este orden (máximo de Play: 8 de teléfono):
 
 **Antes, solo el dueño:**
 1. Cuenta de AWS con MFA, y el perfil `bluetalk-admin` configurado por él (`aws configure --profile bluetalk-admin`).
-2. Aumento de la concurrencia de Lambda a ≥50 en Service Quotas. Sin él, `ReservedConcurrentExecutions: 10` falla en una cuenta nueva.
+2. Aumento de la concurrencia de Lambda a **≥110** en Service Quotas (revisión 9-dic: antes decía ≥50). AWS siempre deja 100 de concurrencia sin reservar, así que reservar 10 exige un total de al menos 110 (**NO VERIFICADO** en la cuenta del dueño; si la consola acepta la reserva con menos, anotarlo). Sin él, `ReservedConcurrentExecutions: 10` falla en una cuenta nueva.
 3. Proyecto de Google Cloud vinculado a Play, con las API Android Publisher y Play Integrity, y la cuenta de servicio con su JSON en SSM `/bluetalk/google-cuenta-servicio` (`SecureString`). El JSON nunca pasa por el chat.
 4. El OK escrito para desplegar, con su correo de alarmas.
 
@@ -473,6 +473,33 @@ Capturas, en este orden (máximo de Play: 8 de teléfono):
   - `curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$U/v1/familia"`. Esperado: `401`.
   - `curl -s -o /dev/null -w '%{http_code}\n' "$U/v1/nada"`. Esperado: `403`, del WAF.
   - La Function URL directa (`aws lambda get-function-url-config`) da `403`.
+- [ ] **Step 4b (revisión 9-dic): humo con una familia sintética, esperando `200`, `204` y `402`.** Los `401` de arriba no prueban que `X-BT-Auth` llegue a la Lambda ni que OAC acepte los `PUT` y `POST` firmados. Usa las credenciales **sintéticas** del Apéndice A del Plan 2 (nunca las de una familia real) y se borra al final. Con el OK del dueño, porque escribe en la tabla real y hace una llamada real a Android Publisher con un token de compra falso.
+  1. Variables:
+
+     ```bash
+     T=$(aws cloudformation describe-stack-resource --stack-name bluetalk-api --logical-resource-id Tabla --query StackResourceDetail.PhysicalResourceId --output text)
+     FID=fu7wu6tv3pzmf6yuhhqlkatvtm
+     AUTH="BT1 $FID.TAseB0v7lXm94Ga1quD5h_dkA6yzOCDazG0UmXcyhWQ"
+     AHORA=$(date +%s); HOY=$(date -u +%F)
+     B="{\"dias\":[{\"d\":\"$HOY\",\"b\":\"AQID\"}]}"
+     SHA=$(printf %s "$B" | sha256sum | cut -d' ' -f1)
+     ```
+  2. Sembrar la familia, vigente 1 hora (`wh` del Apéndice A en base64):
+
+     ```bash
+     aws dynamodb put-item --table-name "$T" --item "{\"pk\":{\"S\":\"F#$FID\"},\"sk\":{\"S\":\"META\"},\"wh\":{\"B\":\"YP7Gg9WZinwMWy4fngCPpQCMJIfyWW9LjOJTNdtv+O8=\"},\"tok\":{\"S\":\"humo-sintetico\"},\"hasta\":{\"N\":\"$((AHORA+3600))\"},\"fin\":{\"N\":\"$((AHORA+3600))\"},\"ttl\":{\"N\":\"$((AHORA+86400))\"}}"
+     ```
+  3. `curl -s -o /dev/null -w '%{http_code}\n' -H "X-BT-Auth: $AUTH" "$U/v1/dias?desde=$HOY"`. Esperado: `200`. Si da `401`, CloudFront no reenvía `X-BT-Auth`: parar.
+  4. `curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H "X-BT-Auth: $AUTH" -H 'content-type: application/json' -H "x-amz-content-sha256: $SHA" --data-binary "$B" "$U/v1/dias"`. Esperado: `204`.
+  5. El mismo `PUT` sin la cabecera `x-amz-content-sha256`. Esperado: **no** `204` (probablemente `403` de OAC; **NO VERIFICADO**: anotar el código real).
+  6. Dejar la familia vencida hace 31 días y comprobar el `402`:
+
+     ```bash
+     aws dynamodb update-item --table-name "$T" --key "{\"pk\":{\"S\":\"F#$FID\"},\"sk\":{\"S\":\"META\"}}" --update-expression 'SET hasta = :v, fin = :v' --expression-attribute-values "{\":v\":{\"N\":\"$((AHORA-2678400))\"}}"
+     ```
+
+     Repetir el `PUT` del punto 4. Esperado: `402` (Google no conoce `humo-sintetico`). Un `500` indica que falla la cuenta de servicio de Google: mirar el log de la Lambda (solo dice la operación y el estado HTTP). Después, el `GET` del punto 3. Esperado: `402` (pasaron los 30 días de lectura). Este segundo `402` sale de la caché negativa (Plan 1, Tarea 7b), sin volver a llamar a Google.
+  7. Limpiar: `curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "X-BT-Auth: $AUTH" "$U/v1/familia"`. Esperado: `204`. Luego el `GET` del punto 3 da `401`.
 - [ ] **Step 5:** anotar las dos URL y el número del proyecto de Google Cloud (lo da el dueño) para la Tarea 6. Las diferencias con lo esperado se anotan.
 
 ### Tarea 6: AAB 1.1.0+2 firmado y verificado, y web legal publicada
@@ -545,6 +572,8 @@ Lista, en orden. **[Agente]** se hace con el navegador (skill `claude-in-chrome`
    4. al día siguiente, comprobar que subió;
    5. vincular un segundo teléfono como lector;
    6. «Borrar todo de la nube»: el lector deja de ver los informes.
+   7. (revisión 9-dic) **Sin red:** con la suscripción activa y las voces descargadas, poner el modo avión, cerrar BlueTalk del todo y abrirla. Las voces naturales deben seguir sonando (el «premium» recordado 3 días del Plan 3, Tarea 3). Anotar qué devolvió `restorePurchases()` sin red (lote vacío, la caché de Play o nada hasta los 5 s): hasta esta prueba es **NO VERIFICADO**.
+   8. (revisión 9-dic) **Compra informada:** antes de suscribirse, la pantalla muestra la renovación automática, el precio que da Play y cuándo empieza el cobro; y `Gestionar o cancelar en Google Play` abre Suscripciones de Play. Todo esto solo se alcanza tras el PIN.
 
    Lo que no se pueda probar queda **NO VERIFICADO**.
 7. **[Agente]** Contenido de la app, Seguridad de los datos: abrir el formulario guardado y comprobar cada fila del «Contrato con Seguridad de los datos» de este plan.
@@ -572,6 +601,8 @@ Lista, en orden. **[Agente]** se hace con el navegador (skill `claude-in-chrome`
   Quedan **NO VERIFICADOS**, como mínimo:
   - la revisión de Google;
   - el reembolso automático a los 3 días;
+  - (revisión 9-dic) si el punto 7 no se pudo hacer, el comportamiento de `restorePurchases()` sin red;
+  - (revisión 9-dic) que la `AWS::SNS::TopicPolicy` deja publicar a Budgets (Plan 1, Tarea 9), mientras no salte un aviso real;
   - la alineación de 16 KB en un dispositivo de 16 KB;
   - el tamaño de las capturas para promociones.
 - [ ] **Step 5:** `timeout 600 flutter analyze` y `timeout 1200 flutter test`. Esperado: verde.
@@ -580,7 +611,7 @@ Lista, en orden. **[Agente]** se hace con el navegador (skill `claude-in-chrome`
 ## Depende del dueño
 
 - Copia de seguridad del keystore nuevo (`~/keystores/bluetalk-release.keystore`) y de `android/key.properties`, fuera de esta máquina.
-- Cuenta de AWS, aumento de la concurrencia de Lambda, JSON de la cuenta de servicio en SSM, plan Free de CloudFront y OK para desplegar (Tarea 5).
+- Cuenta de AWS, aumento de la concurrencia de Lambda (a ≥110; revisión 9-dic), JSON de la cuenta de servicio en SSM, plan Free de CloudFront y OK para desplegar (Tarea 5), también para la prueba de humo con la familia sintética (Tarea 5, paso 4b).
 - Perfil de pagos, precio y países de `bluetalk_familia`, y cuentas de prueba con licencia.
 - Revisión legal y aprobación de los tres textos. Quitar la marca de borrador es su decisión.
 - Si la ligadura del token no se borra (Tarea 2), decidir si basta con la frase o si se cambia el servidor.

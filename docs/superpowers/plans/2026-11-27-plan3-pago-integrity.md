@@ -18,7 +18,7 @@
 
 - **Solo la edición `play`** recibe `INTERNET`, Integrity y Billing. `in_app_purchase` es un plugin de Flutter y se compila en las dos ediciones (Flutter no separa plugins por sabor): en `directa` se **quita** el permiso `com.android.vending.BILLING` del manifiesto fusionado y el código Dart nunca usa `TiendaPlay` (`nubeConfiguradaProvider` es `false`). Integrity va con `playImplementation`, así que no llega a `directa`. `directa` sigue compilando y con sus pruebas en verde.
 - Nada regresiona: menú `/inicio`, guía de la mascota, gráficos del adulto, modo calma, TalkBack, ≥48 dp y **ninguna voz automática**. **Comunicar nunca es premium**: `Funcion` solo gana `seguimientoFamiliar`.
-- Política de Familias: la compra y la activación solo existen dentro del modo padre, después del PIN. Ningún botón de compra en zonas del niño (`/inicio`, `/home/*`, Ajustes).
+- Política de Familias: la compra y la activación solo existen dentro del modo padre, después del PIN. Ningún botón de compra en zonas del niño (`/inicio`, `/home/*`, Ajustes). (revisión 9-dic) Lo mismo vale para la **gestión**: `Gestionar o cancelar en Google Play` (`tienda.gestionar()`, que abre Play) y `Restaurar con el código` solo están en `FamiliaScreen`, a la que solo se llega desde Control, tras el PIN. Ningún otro archivo llama a `gestionar()` ni a `comprar()`.
 - `test/arquitectura/`: ningún archivo de UI importa `lib/core/nube/`; solo `CanalNativo` crea `MethodChannel` en Dart; solo `lib/core/almacen/` toca `SharedPreferences`. Archivos nuevos ≤100 líneas; los de `_deuda` solo encogen (al partir uno, se baja su número).
 - Dependencias nuevas, solo las de spec §11: `in_app_purchase` (Flutter) y `com.google.android.play:integrity` (Gradle `play`). Nada más (ni `in_app_purchase_android` directo, ni `url_launcher`).
 - Pruebas sin Google real: `InAppPurchase` se sustituye por un doble que se pasa al constructor de `TiendaPlay`; Integrity, por `IntegridadFalsa`; la API, por `ClienteNubeFalso` (Plan 2).
@@ -27,7 +27,7 @@
   - **Dueño único del reconocimiento: el servidor.** Dentro de `POST /v1/familia` llama a `purchases.subscriptions…:acknowledge` de Android Publisher si `subscriptionsv2.get` dice que no está reconocida. Ya está en la spec §6, en el Plan 1 (Tarea 3, `compra_ya_reconocida_no_se_reconoce_otra_vez`) y en `infra/aws/api/src/familia.rs`.
   - Motivo: el servidor es quien da el servicio. Solo reconoce cuando la familia quedó dada de alta, y lo hace con la API autoritativa, que no depende de que la app siga abierta. Un fallo de `reconocer` responde `500`, y la app reintenta la activación (`200`, misma familia), así que el servidor vuelve a reconocer.
   - La app llama a `InAppPurchase.completePurchase` **solo después** de un `200` o `201` de `POST /v1/familia`. Solo cierra la transacción local de Play (para que `purchaseStream` no la vuelva a entregar) y no sustituye al servidor.
-  - Si la activación o `completePurchase` fallan, se reintentan solas en el siguiente arranque de la app (como mucho una vez al día, por el tope de 3 altas al día por IP del WAF) y al tocar el botón (Tarea 4).
+  - Si la activación o `completePurchase` fallan, se reintentan solas en el siguiente arranque de la app (como mucho una vez al día, para no gastar verificaciones de Integrity ni chocar con la regla `AlertaActivacion` del WAF, que deja 10 `POST /v1/familia` cada 5 minutos por IP; revisión 9-dic: antes decía «3 altas al día por IP», que no es la regla del Plan 1) y al tocar el botón (Tarea 4).
   - Consecuencia aceptada: si el teléfono no logra activarse en 3 días (sin red, Integrity rechaza la app instalada por fuera de Play…), Google devuelve el dinero solo. La pantalla lo dice (Tarea 5).
 - Antes de cada commit: `timeout 600 flutter analyze` (0 problemas) y `timeout 1200 flutter test` (todo verde).
 - Commits `TIPO: descripción`, ≤70 caracteres, rutas concretas, sin `Co-Authored-By`, **sin push**. Solo si el dueño pidió commits en esa sesión; si no, «listo para commit».
@@ -40,6 +40,8 @@
 3. **`directa` y nube sin configurar.** No aparece nada de la suscripción, `TiendaPlay` no se construye y el manifiesto fusionado de `directa` no tiene `BILLING` (Tareas 1 y 3).
 4. **El plan nunca se regala.** Si Play no contesta en 5 s, o falla, el plan es `gratis` (Tarea 3).
 5. **Pantalla accesible.** Todos los botones ≥48 dp con etiqueta; en modo calma, sin indicadores animados; textos literales (Tarea 5).
+6. **(revisión 9-dic) Compra informada y cancelable.** Antes del botón de compra se lee la renovación automática, el precio de Play y cuándo empieza el cobro; sin precio de Play no hay botón. Todo estado con compra ofrece `Gestionar o cancelar en Google Play` (Tarea 5).
+7. **(revisión 9-dic) Sin red no se pierde lo pagado.** El último «premium» confirmado vale 3 días sin poder preguntar a Play (Tarea 3).
 
 ---
 
@@ -247,6 +249,10 @@ class PlayChannel(
       Future<ResultadoCompra> restaurar();
       /// La suscripción activa o en gracia, o `null`. Nunca lanza.
       Future<CompraVigente?> compraVigente(String idProducto);
+      /// (revisión 9-dic) `true` si el último lote de Play trae una compra
+      /// `pending` de [idProducto] (pago en efectivo, aprobación familiar...).
+      /// Nunca lanza.
+      Future<bool> pagoPendiente(String idProducto);
       /// Cierra la compra en Play (`completePurchase`) si hace falta.
       /// `true` si no quedaba nada pendiente o salió bien; `false` si falló.
       Future<bool> confirmar();
@@ -256,6 +262,13 @@ class PlayChannel(
     ```
   - `class TiendaPlay implements TiendaCompras { TiendaPlay(InAppPurchase iap, {CanalNativo canal = const CanalNativo('bluetalk/play'), Duration espera = const Duration(seconds: 5)}); void cerrar(); }`
   - `class DerechosPlayBilling implements FuenteDerechos { const DerechosPlayBilling(TiendaCompras tienda); }`: `premium` si `compraVigente(ConfigNube.producto) != null`; si no, o si lanza, `gratis`.
+  - (revisión 9-dic) El constructor pasa a ser `const DerechosPlayBilling(TiendaCompras tienda, AlmacenLocal almacen, DateTime Function() ahora)`, para recordar el último «premium» y que las voces sigan sin red:
+    - Con compra vigente: guarda `bluetalk_nube_premium_visto` (entero, segundos Unix de `ahora()`) y da `premium`.
+    - Sin compra, o si la tienda lanza o tarda: `premium` si `bluetalk_nube_premium_visto` existe y tiene menos de 3 días (`259 200` s); si no, `gratis`.
+    - La clave empieza por `bluetalk_nube_`, así que no entra en la copia de seguridad (Plan 4, Tarea 5).
+    - Solo afecta a lo que decide el teléfono (las voces del Plan 5). La nube la sigue verificando el servidor.
+    - *shortcut: no distingue «sin red» de «Play dice que no hay compra»; una cancelación tarda hasta 3 días en apagar las voces. Si importa, mirar la conectividad antes de usar lo guardado.*
+    - **NO VERIFICADO:** qué entrega `restorePurchases()` sin red (lote vacío, la caché de Play o nada hasta la `espera`). Se prueba a mano en el Plan 7, Tarea 7.
   - `premium_providers.dart`:
 
     ```dart
@@ -268,9 +281,12 @@ class PlayChannel(
 
     final fuenteDerechosProvider = Provider<FuenteDerechos>((ref) =>
         ref.watch(nubeConfiguradaProvider)
-            ? DerechosPlayBilling(ref.watch(tiendaComprasProvider))
+            ? DerechosPlayBilling(ref.watch(tiendaComprasProvider),
+                ref.watch(almacenLocalProvider), ref.watch(relojProvider)) // revisión 9-dic
             : const DerechosFijos());
     ```
+
+    (revisión 9-dic) `almacenLocalProvider` vive en `lib/app/di.dart` y `relojProvider` (`Provider<DateTime Function()>`) en `lib/features/padre/reloj.dart`. Si importarlos desde `lib/core/premium/` rompe `test/arquitectura/` o crea un ciclo de imports, el `DerechosPlayBilling` se construye en `lib/app/di.dart` (la raíz de composición) con un override de `fuenteDerechosProvider`, y se anota.
 
 Reglas de `TiendaPlay` (todas):
 
@@ -281,6 +297,7 @@ Reglas de `TiendaPlay` (todas):
   - `pending` → `pendiente`; `canceled` → `cancelado`; `error` → `error`.
   - Si no llega nada en 10 minutos (el adulto puede tardar), `error`.
 - `compraVigente`: `restorePurchases()` y espera el primer lote del stream o `espera` (5 s). Devuelve `(producto, token: p.verificationData.serverVerificationData)` de una compra `purchased` o `restored`; si no, `null`. *shortcut: se fía de lo que dice Play en el teléfono para las voces; la nube la verifica el servidor.*
+- (revisión 9-dic) `pagoPendiente`: recuerda si el último lote recibido (de `comprar` o de `compraVigente`) traía una compra `pending` de ese producto. Si aún no llegó ningún lote, llama a `compraVigente` primero. **NO VERIFICADO:** que `restorePurchases()` en Android entregue también las compras pendientes; leerlo en `in_app_purchase_android` y anotarlo. Si no las entrega, `pagoPendiente` solo sabe de las que vio `comprar` en esta sesión.
 - `confirmar`: `completePurchase(p)` si `p.pendingCompletePurchase`, sobre el `PurchaseDetails` guardado por `comprar` o por `compraVigente`. Así funciona también tras reiniciar la app, porque `compraVigente` lo vuelve a obtener con `restorePurchases`. Si no hay ninguno guardado, no hace nada. Devuelve sin lanzar; un error del plugin se anota y la Tarea 4 lo reintenta. El reconocimiento real lo hace el servidor (ver Global Constraints).
 - `gestionar`: `canal.orden('abrirSuscripciones')`.
 - Ninguna excepción del plugin sale de `TiendaPlay`: se convierten en `error`, `null` o `false`.
@@ -297,9 +314,11 @@ Si algo de esto no se cumple, ajustar `oferta` y `compraVigente` sin añadir dep
     - `Funcion.seguimientoFamiliar.planMinimo == Plan.premium`. La prueba «premium abre todos los extras» la cubre sola.
     - Sin overrides, `fuenteDerechosProvider` es `DerechosFijos` y `tiendaComprasProvider` es `TiendaNoDisponible`.
     - `DerechosPlayBilling` con una tienda falsa que devuelve compra da `premium`; con `null` da `gratis`; si la tienda lanza, `gratis`.
+    - (revisión 9-dic) **Premium recordado 3 días:** con compra, guarda `bluetalk_nube_premium_visto`. Después, con la tienda en `null` o lanzando: a los 2 días da `premium`; a los 3 días y 1 segundo da `gratis`. Sin la clave guardada, `gratis`.
   - `tienda_play_test.dart`, con `_IapFalso implements InAppPurchase` (`noSuchMethod` para lo que no se usa) y un `StreamController<List<PurchaseDetails>>`:
     - `comprar` con evento `purchased` da `comprado`, y luego `compraVigente` da el token de `serverVerificationData`.
     - `pending` da `pendiente`, `canceled` da `cancelado` y `error` da `error`.
+    - (revisión 9-dic) Tras un evento `pending`, `pagoPendiente` da `true`; tras uno `purchased`, `false`.
     - Un evento de otro `productID` se ignora.
     - `compraVigente` sin evento en `espera: Duration(milliseconds: 50)` da `null`.
     - `oferta` con dos detalles (`rawPrice` 0 y 9.99) da `conPrueba: true` y el `precio` del de 9.99; `comprar` usa el de `rawPrice` 0.
@@ -358,6 +377,7 @@ Lógica de `build()`:
 1. Si `!nubeConfiguradaProvider`, el estado es `noDisponible`.
 2. Si `almacen.booleano(claveNubeActivada) == true`, es `activa`.
 3. Si no, mira `tienda.compraVigente(ConfigNube.producto)`: con compra es `porActivar`; sin ella, `sinSuscripcion`.
+   - (revisión 9-dic) Sin compra pero con `tienda.pagoPendiente(producto) == true`, es `pagoPendiente` y no `sinSuscripcion`. Así el adulto no paga dos veces mientras Play confirma.
 
 `suscribirse()`:
 - Pone `activando` y llama a `tienda.comprar(producto)`.
@@ -370,7 +390,7 @@ Lógica de `build()`:
 4. `c = await k.derivar()`.
 5. `token = await integridad.token(await sha256Hex(utf8.encode('${c.fid}|${c.wh}')))`. Si es `null`, pasa a `sinVerificar`.
 6. `await cliente.activar(fid: c.fid, wh: c.wh, compra: compra.token, integridad: token)`.
-7. Solo tras el `200` o `201`: guarda `claveNubeActivada = true` y `claveNubeRol = 'nino'`, llama a `tienda.confirmar()` y, si devuelve `true`, guarda `claveNubeConfirmada = true`. Después hace `ref.invalidate(planProvider)` (para que las voces del Plan 5 se abran sin reiniciar) y pasa a `activa`.
+7. Solo tras el `200` o `201`: guarda `claveNubeActivada = true` y `claveNubeRol = 'nino'`, **borra `bluetalk_nube_vencida`** (revisión 9-dic: la marca del Plan 4; si no, una familia que vuelve a pagar seguiría viendo «vencida» hasta la siguiente subida), llama a `tienda.confirmar()` y, si devuelve `true`, guarda `claveNubeConfirmada = true`. Después hace `ref.invalidate(planProvider)` (para que las voces del Plan 5 se abran sin reiniciar) y pasa a `activa`.
 
 `suscribirse()` también invalida `planProvider` en cuanto Play responde `comprado`, aunque la activación en la nube falle después: el pago es de Play, y las voces no dependen del servidor.
 
@@ -401,7 +421,7 @@ Orden exacto:
    - si `claveNubeReintento == hoy`, termina;
    - si no, guarda `claveNubeReintento = hoy` **antes** de llamar, y llama a `ref.read(familiaProvider.notifier).activar()`, con un token de Integrity nuevo como siempre.
 
-   Una vez al día como mucho, por el tope de 3 altas al día por IP del WAF (Plan 1).
+   Una vez al día como mucho, para no gastar Integrity ni la regla `AlertaActivacion` del WAF (10 `POST /v1/familia` cada 5 minutos por IP, Plan 1; revisión 9-dic: antes decía «3 altas al día por IP»).
 5. Ninguna excepción sale del provider.
 
 El botón de la pantalla (Tarea 5) sigue reintentando sin límite diario.
@@ -409,6 +429,8 @@ El botón de la pantalla (Tarea 5) sigue reintentando sin límite diario.
 - [ ] **Step 1: pruebas que fallan**, con `ProviderContainer`, `ClienteNubeFalso`, `IntegridadFalsa`, `CofreMemoria`, una `TiendaFalsa` y `nubeConfiguradaProvider` en `true`:
   - Sin nube configurada: `noDisponible`, y la tienda no recibe llamadas.
   - Sin compra: `sinSuscripcion`. Con compra y sin activar: `porActivar`.
+  - (revisión 9-dic) Sin compra y con `TiendaFalsa.pendiente = true`: `pagoPendiente`.
+  - (revisión 9-dic) Con `bluetalk_nube_vencida == true` en el almacén, una `activar()` correcta la borra.
   - `suscribirse` con `comprado` termina en `activa`:
     - el falso recibió un `activar` con el `fid` y el `wh` de la clave del cofre;
     - `integridad.hashes.single == sha256Hex('<fid>|<wh>')`;
@@ -462,9 +484,9 @@ Textos exactos de `FamiliaScreen` (lenguaje literal; ninguno es una metáfora):
 | Estado | Texto principal | Botón principal |
 |---|---|---|
 | todos | Viñetas: «Voces naturales que suenan sin internet.» · «Ver los informes en el teléfono de otro adulto o del terapeuta.» · «Copia de seguridad para cambiar de teléfono.» Debajo: «Comunicar, la voz del teléfono, las frases, las rutinas, los juegos y el modo calma siguen gratis siempre.» y «Los datos viajan cifrados con una clave que solo tienen los teléfonos de tu familia.» | — |
-| `sinSuscripcion` | Si `conPrueba`: «Los primeros 7 días son gratis. Puedes cancelar antes en Google Play.» | `Suscribirme por <precio> al mes` (si la oferta es `null`: `Suscribirme`) |
-| `pagoPendiente` | «Google Play tiene el pago pendiente. Vuelve a esta pantalla cuando se confirme.» | `Comprobar de nuevo` (`activar`) |
-| `porActivar` · `sinConexion` | «Ya pagaste, pero falta registrar este teléfono en la nube. Necesita internet. Si no se termina en 3 días, Google Play te devuelve el dinero.» | `Terminar la activación` |
+| `sinSuscripcion` | (revisión 9-dic) Con oferta: «Suscripción mensual con renovación automática: Google Play cobra <precio> cada mes hasta que la canceles. Puedes cancelarla cuando quieras en Google Play, en Suscripciones.» Si además `conPrueba`, antes de eso: «Los primeros 7 días son gratis. Si no cancelas antes de que terminen, Google Play cobra <precio> al acabar la prueba y después cada mes.» Si la oferta es `null` (Play no da el precio): «Google Play no muestra el precio ahora. Vuelve a intentarlo más tarde.» | Con oferta: `Suscribirme por <precio> al mes`. (revisión 9-dic) Con oferta `null`: **sin botón de compra** (antes `Suscribirme`): nunca se compra sin ver el precio |
+| `pagoPendiente` | «Google Play tiene el pago pendiente. **No pagues otra vez**: cuando Google Play lo confirme, vuelve a esta pantalla.» (revisión 9-dic: se añade el aviso) | `Comprobar de nuevo` (`activar`) |
+| `porActivar` · `sinConexion` | «Ya pagaste, pero falta registrar este teléfono en la nube. Necesita internet. Si no se termina en 3 días, Google Play te devuelve el dinero.» (revisión 9-dic) Solo en `porActivar`, encima: «¿Este teléfono reemplaza a otro de la familia? Restaura con el código de familia: así no ocupa otro de los 3 teléfonos del pago.» | `Terminar la activación`. (revisión 9-dic) En `porActivar`, el Plan 4 (Tarea 5) pone **primero** `Restaurar con el código` y debajo `Terminar la activación` |
 | `activando` | «Activando…» | sin botón (en modo calma, sin indicador animado; fuera de calma, `LinearProgressIndicator`) |
 | `activa` | «La suscripción está activa en este teléfono.» | `Gestionar o cancelar en Google Play` (`gestionar`) |
 | `lleno` | «Este pago ya cubre 3 teléfonos de niños. Para usar este, borra la nube en uno de ellos desde su modo padre.» | `Gestionar o cancelar en Google Play` |
@@ -473,6 +495,7 @@ Textos exactos de `FamiliaScreen` (lenguaje literal; ninguno es una metáfora):
 | `errorTienda` | «Google Play no completó el pago. No se cobró nada.» | `Intentar de nuevo` (`suscribirse`) |
 | `sinCofre` | «Este teléfono no puede guardar la clave de la familia de forma segura. La nube no se puede activar aquí.» | — |
 
+- (revisión 9-dic) **`Gestionar o cancelar en Google Play` en todo estado con compra:** `porActivar`, `sinConexion`, `sinVerificar`, `activa`, `lleno` y `vencida` (este último lo añade el Plan 4). En `activa` y `lleno` es el botón principal (como ya decía la tabla); en los demás va debajo del principal, como `OutlinedButton` de ≥48 dp. Llama a `gestionar`. Con `sinSuscripcion`, `pagoPendiente`, `errorTienda`, `sinCofre` y `activando` no aparece.
 - Botones: `FilledButton` con `minimumSize: const Size.fromHeight(48)`.
 - Sin colores fijos: todo sale del tema (`context.colores`, `Theme.of(context)`).
 - Sin animaciones propias.
@@ -482,6 +505,9 @@ Textos exactos de `FamiliaScreen` (lenguaje literal; ninguno es una metáfora):
   - Con `true` muestra `Suscripción Familia`. Al tocarlo se abre `FamiliaScreen`.
   - Un caso por estado de la tabla: aparece el texto exacto y el botón correcto.
   - `sinSuscripcion` con `conPrueba: true` muestra la línea de los 7 días; con `false`, no.
+  - (revisión 9-dic) `sinSuscripcion` con oferta muestra «renovación automática» y el `<precio>` exacto de la oferta falsa; con oferta `null` no hay ningún botón que llame a `suscribirse` y sí el texto «Google Play no muestra el precio ahora…».
+  - (revisión 9-dic) `Gestionar o cancelar en Google Play` aparece en `porActivar`, `sinConexion`, `sinVerificar`, `activa` y `lleno`, y no en `sinSuscripcion`, `pagoPendiente`, `errorTienda` ni `sinCofre`. Al tocarlo, el controlador falso recibe `gestionar`.
+  - (revisión 9-dic) `porActivar` muestra la línea de «¿Este teléfono reemplaza a otro…?».
   - Accesibilidad: `problemasDeAccesibilidad(tester, …)` (de `test/core/accessibility_helper.dart`) devuelve una lista vacía para `sinSuscripcion` y `activa`. Cada botón mide ≥48 dp de alto (`tester.getSize(find.byType(FilledButton)).height >= 48`).
   - Modo calma con `activando`: no hay `LinearProgressIndicator` ni `CircularProgressIndicator`.
   - `edicionDirectaProvider` en `true` con la config completa: la sección no aparece.
@@ -491,7 +517,7 @@ Textos exactos de `FamiliaScreen` (lenguaje literal; ninguno es una metáfora):
 - [ ] **Step 5:** humo en el emulador:
   - `timeout 900 flutter run --flavor play --dart-define=BLUETALK_NUBE_URL=https://ejemplo.invalid --dart-define=BLUETALK_GCP_PROYECTO=1`
   - Entrar al modo padre, ir a Control y abrir «Suscripción Familia».
-  - Esperado: la pantalla abre. En un emulador sin Play Store, la oferta es `null` y el botón dice `Suscribirme`; tocarlo da `errorTienda`, sin cuelgues.
+  - Esperado: la pantalla abre. En un emulador sin Play Store, la oferta es `null`: (revisión 9-dic) no hay botón de compra y se lee «Google Play no muestra el precio ahora…», sin cuelgues.
 
   Captura en `docs/informes/capturas/plan3-familia.png`. Lo que dependa de Play real queda **NO VERIFICADO**.
 - [ ] **Step 6:** escribir `docs/informes/plan3-pago-evidencia.md`.

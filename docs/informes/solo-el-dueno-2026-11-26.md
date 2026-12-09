@@ -84,7 +84,7 @@ En Play Console → Configuración → Perfil de pagos registra la cuenta bancar
 1. Crea la cuenta y activa MFA en la cuenta raíz.
 2. Crea un usuario administrador aparte para trabajar.
 3. Ejecuta tú mismo `aws configure --profile bluetalk-admin`. **No pegues claves en el chat.**
-4. En Service Quotas, pide que la concurrencia de Lambda sea al menos 50.
+4. En Service Quotas, pide que la concurrencia de Lambda sea al menos 110 (revisión 9-dic: antes decía 50). AWS siempre deja 100 sin reservar, y la API reserva 10 (**NO VERIFICADO** en tu cuenta).
 5. Cuando Claude cree la distribución, elige el plan **Free** de tarifa plana de CloudFront.
 6. Dale a Claude el OK explícito para el primer despliegue real.
 

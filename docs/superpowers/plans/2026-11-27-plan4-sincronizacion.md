@@ -51,6 +51,7 @@ Piezas:
 
   Nada más. El PIN, sus huellas y la aceptación legal **nunca** salen.
 - La clave `K` solo se enseña en la pantalla del código (tras el PIN), sin botón de copiar y sin compartir.
+- (revisión 9-dic) Política de Familias: vincular, restaurar, borrar la nube, suscribirse de nuevo y `Gestionar o cancelar en Google Play` solo existen en `FamiliaScreen`, dentro del modo padre y tras el PIN. Nada de esto aparece en zonas del niño.
 - `test/arquitectura/`: la UI no importa `lib/core/nube/`; solo `CanalNativo` crea `MethodChannel`; solo `lib/core/almacen/` toca `SharedPreferences`. Archivos nuevos ≤100 líneas; los de `_deuda` solo encogen.
 - Dependencias nuevas: solo `qr_flutter` (Flutter) y `com.google.android.gms:play-services-code-scanner` (Gradle `play`).
 - Pruebas: sin red. Se usan `ClienteNubeFalso`, `CofreMemoria`, un `EscanerFalso` y `relojProvider` fijo. Las pruebas que montan `BlueTalkApp` no deben dejar temporizadores pendientes: el retraso de la sincronización solo existe si la nube está configurada.
@@ -162,15 +163,18 @@ Errores:
 
 En el controlador, `build()` devuelve `vencida` si `activada && almacen.booleano('bluetalk_nube_vencida') == true`. Texto en `FamiliaScreen`:
 
-> «La suscripción terminó. Durante 30 días puedes leer los informes y restaurar la copia. Las voces vuelven a ser las del teléfono. Los informes de este teléfono no se pierden.»
+> «La suscripción terminó o tiene un problema con el pago. Revísalo en Google Play. Durante 30 días puedes leer los informes y restaurar la copia. Las voces vuelven a ser las del teléfono. Los informes de este teléfono no se pierden.»
 
-Botón: `Suscribirme de nuevo` (`suscribirse`).
+(revisión 9-dic) El texto cubre también `SUBSCRIPTION_STATE_ON_HOLD` (pago rechazado): el servidor la trata como no activa y responde `402`, aunque la suscripción siga existiendo en Play.
+
+Botones: `Suscribirme de nuevo` (`suscribirse`) y, debajo, (revisión 9-dic) `Gestionar o cancelar en Google Play` (`gestionar`, `OutlinedButton` de ≥48 dp), que es donde se arregla el pago. Una activación correcta borra `bluetalk_nube_vencida` (Plan 3, Tarea 4, paso 7).
 
 - [ ] **Step 1: pruebas que fallan** (`ProviderContainer` con `esperaSyncProvider` en `Duration.zero`, `ClienteNubeFalso`, `CofreMemoria` con la clave del Apéndice A, `fuenteDerechosProvider` en `DerechosFijos(Plan.premium)` y reloj fijo `2026-11-26 10:00`):
   - Con todo activo y 3 días con datos: `subido`; `llamadas['subirDias'] == 1` con 3 bloques; `bluetalk_nube_subida == '2026-11-26'`.
   - **Una vez al día:** con `fallo = red`, el primer intento da `error` y el segundo, en un contenedor nuevo con el mismo almacén, da `yaHecho`, sin una segunda llamada.
   - Al día siguiente (reloj del 27), vuelve a intentar.
   - `fallo = suscripcion` da `vencida` y `bluetalk_nube_vencida == true`. Una subida correcta después la borra.
+  - (revisión 9-dic) Widget: con `vencida` se ven el texto «…o tiene un problema con el pago…», `Suscribirme de nuevo` y `Gestionar o cancelar en Google Play`.
   - Plan `gratis`: `noAplica` y 0 llamadas. Rol `lector`: `noAplica` y 0 llamadas. Nube sin configurar: `noAplica`, sin esperar.
   - La copia: el primer día se sube; al día siguiente no; a los 7 días, sí.
   - Sin días con datos: `sinDatos` y ninguna llamada a `subirDias`.
@@ -401,15 +405,16 @@ Tipos: `s` texto, `b` bool, `i` entero y `l` lista de textos. Al restaurar se sa
    - reintentable → `sinConexion`.
 3. `await ref.read(prefsUsageRepoProvider).flush()` y `await ref.read(resumenesRepoProvider).flush()`.
 4. `restaurarRespaldo`. Si da `null`, `codigoMalo`.
+4b. (revisión 9-dic) **Liberar la familia anterior, como mejor esfuerzo.** Si el cofre ya tenía otra clave (su `fid` es distinto del de `k`) y el rol guardado era `nino`: derivar sus credenciales y llamar a `cliente.borrarFamilia(viejas)`. Cualquier `ErrorNube` se ignora y la restauración sigue. Así el `fid` viejo no ocupa uno de los 3 cupos del pago (el servidor además lo purga a los 30 días sin uso, Plan 1, Tarea 7b). Con rol `lector` no se llama: el lector no puede borrar (Review Focus 5).
 5. `cofre.guardar(k)`, `claveNubeRol = 'nino'` y `claveNubeActivada = true`.
 6. `ref.invalidate(prefsUsageRepoProvider)` y `ref.invalidate(resumenesRepoProvider)`. Así sus colas en memoria, con datos viejos, ya no se vuelcan al pasar a segundo plano.
 7. Estado `restaurada`.
 
 Textos:
-- Confirmación: «Esto reemplaza el perfil, los ajustes, el horario, las frases y el historial de este teléfono por los de la copia. El código del modo padre de este teléfono no cambia.» Si el cofre ya tenía otra clave, se añade: «Este teléfono deja de usar su familia anterior.» Botones: `Cancelar` y `Restaurar`.
+- Confirmación: «Esto reemplaza el perfil, los ajustes, el horario, las frases y el historial de este teléfono por los de la copia. El código del modo padre de este teléfono no cambia.» Si el cofre ya tenía otra clave, se añade: «Este teléfono deja de usar su familia anterior.» (revisión 9-dic) Si además el rol era `nino`, se añade: «Lo que esa familia anterior tenía en la nube se borra.» Botones: `Cancelar` y `Restaurar`.
 - `restaurada`: diálogo «Copia restaurada. BlueTalk se cerrará para cargarla. Vuelve a abrirla.» con el botón `Cerrar BlueTalk`, que llama a `SystemNavigator.pop()`.
 - `sinCopia`: «Esa familia no tiene copia de seguridad guardada.»
-- Botón de entrada, visible sin activar (`sinSuscripcion`, `porActivar` y `sinConexion`): `Restaurar una copia en este teléfono`.
+- Botón de entrada, visible sin activar (`sinSuscripcion`, `porActivar` y `sinConexion`): `Restaurar con el código` (revisión 9-dic: antes `Restaurar una copia en este teléfono`). En `porActivar` va **primero**, como `FilledButton`, y `Terminar la activación` pasa debajo como `OutlinedButton`: un teléfono que reemplaza a otro debe restaurar, no ocupar un cupo nuevo (Plan 3, Tarea 5). En los otros estados va debajo del botón principal.
 - Con `activa`: `Guardar la copia ahora`. Al terminar: «Copia guardada.» o el mensaje del error.
 
 - [ ] **Step 1: pruebas que fallan.**
@@ -424,6 +429,8 @@ Textos:
     - `restaurar` con el código bueno termina en `restaurada`, con rol `nino`, activada y la clave en el cofre.
     - Con un 404 del falso, termina en `sinCopia`.
     - Los dos `flush` ocurren antes de escribir: los dobles de los repos lo registran.
+    - (revisión 9-dic) Con otra clave en el cofre y rol `nino`: el falso recibe `borrarFamilia` con el `fid` viejo **antes** de que el cofre cambie, y el viejo deja de existir en el falso. Si `borrarFamilia` lanza `ErrorNube(red)` (si `ClienteNubeFalso` solo tiene el `fallo` global, añadirle `falloBorrar`), la restauración termina igual en `restaurada`. Con rol `lector`, no hay `borrarFamilia`.
+  - Widget (revisión 9-dic): en `porActivar`, `Restaurar con el código` está por encima de `Terminar la activación`.
   - Sincronización: el paso 9 llama a `subirRespaldo` con un bloque que `restaurarRespaldo` abre.
 - [ ] **Step 2:** `timeout 300 flutter test test/padre/familia/ test/data/`. Esperado: FAIL.
 - [ ] **Step 3:** implementar.

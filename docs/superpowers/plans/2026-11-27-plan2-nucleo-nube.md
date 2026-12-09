@@ -40,7 +40,8 @@
 | `POST /v1/contadores` | ninguna | JSON `{"semana":"AAAA-Www","version","c":{funcion:tramo},"integridad"}` | `204` |
 
 - `fid` cumple `^[a-z2-7]{26}$`; `wh` es el SHA-256 de `wtok` en 64 caracteres hexadecimales en minúscula.
-- Cabecera: `Authorization: BT1 <fid>.<wtok>`, donde `wtok` es base64url sin relleno de 43 caracteres.
+- Cabecera: `X-BT-Auth: BT1 <fid>.<wtok>`, donde `wtok` es base64url sin relleno de 43 caracteres. (revisión 9-dic) Antes era `Authorization`: CloudFront con OAC la sobrescribe con su firma. El cliente nunca envía `Authorization`.
+- (revisión 9-dic) Todo `PUT` y `POST` lleva `x-amz-content-sha256: <hex(sha256(cuerpo))>`; `GET` y `DELETE`, no.
 - Integrity: `requestHash` es el hexadecimal de `sha256("<fid>|<wh>")` en la activación (con `wh` en hexadecimal; el veredicto debe tener como máximo 300 000 ms de antigüedad y 60 000 ms de adelanto), y de `sha256("<semana>|<version>|<c canónico>")` en los contadores (`c canónico` = pares `funcion=tramo` ordenados por `funcion` en orden de bytes y unidos por `,`; ej. `2026-W48|1.0.0|comunicar=21+,rutinas=1-5`). Cada token de Integrity de contadores es de un solo uso (el servidor guarda 10 min el `sha256("<requestHash>|<timestampMillis>")` del veredicto verificado, no el texto del token, y la segunda vez responde `401 token`).
 - `funcion` admite `comunicar`, `aprender`, `rutinas`, `salud`, `calma` y `voces`. `tramo` admite `0`, `1-5`, `6-20` y `21+`. `semana` solo puede ser la semana ISO actual o la anterior.
 
@@ -50,14 +51,14 @@ Precisiones verificadas en el código del servidor (`infra/aws/api/src/`):
 - `compra` mide de 1 a 4 096 caracteres e `integridad` de 1 a 8 192 (`familia.rs`); si no, `400`.
 - Errores: JSON `{"error":"<código>"}` con `peticion` 400, `token` 401, `suscripcion` 402, `ruta`/`vacio` 404, `metodo` 405, `lleno` 409, `grande` 413, `cuota` 429, `interno` 500 (`error.rs`). El corte de gasto deja la Lambda sin concurrencia: lo que devuelva CloudFront entonces (¿`429`, `502`, `503`?) es **NO VERIFICADO**; el cliente trata `429` y todo `5xx` igual: «reintentar mañana».
 - El base64 de `b` es el **estándar con relleno** (`aws_smithy_types::base64`), no base64url.
-- CloudFront con OAC exige `x-amz-content-sha256: <hex sha256 del cuerpo>` en `POST` y `PUT`. Lo calcula el cliente.
+- CloudFront con OAC exige `x-amz-content-sha256: <hex sha256 del cuerpo>` en `POST` y `PUT`. Lo calcula el cliente. (revisión 9-dic) Y sobrescribe `Authorization`: por eso la credencial va en `X-BT-Auth` (el servidor la lee de `x-bt-auth`, Plan 1, Tarea 8).
 
 ## Review Focus
 
 1. **La clave `K` nunca sale del cofre** salvo por `ClaveFamilia.codigo` y `ClaveFamilia.qr`. Ningún `toString`, log ni `ErrorNube` la contiene (Tareas 3 y 4).
 2. **AAD exacto:** `"<fid>|dia|<AAAA-MM-DD>"` y `"<fid>|respaldo|-"`. Un bloque de otro día u otra familia no abre (devuelve `null`, no lanza) (Tarea 3).
 3. **El vector conocido** del Apéndice A coincide byte a byte: si no, los teléfonos de la familia no se entenderían tras una actualización (Tareas 3 y 4).
-4. **Fallo de red o servidor lento:** toda llamada termina en 15 s como máximo con `ErrorNube(red)`, nunca cuelga ni lanza `SocketException` hacia arriba (Tarea 4).
+4. **Fallo de red o servidor lento:** toda llamada termina en 15 s como máximo (20 s `activar`; revisión 9-dic) con `ErrorNube(red)`, nunca cuelga ni lanza `SocketException` hacia arriba (Tarea 4).
 5. **Edición `directa` y pruebas:** sin `--dart-define`, `nubeConfiguradaProvider` es `false` y ningún provider crea un `HttpClient` (Tarea 5).
 
 ---
@@ -337,12 +338,13 @@ abstract interface class ClienteNube {
 ```
 
 - `ClienteNubeHttp(Uri base, {HttpClient Function() crear = HttpClient.new, Duration tope = const Duration(seconds: 15)}) implements ClienteNube`.
+  - (revisión 9-dic) `activar` usa `tope + 5 s` (20 s por defecto): la Lambda puede tardar hasta 15 s porque encadena hasta 4 llamadas a Google (Plan 1, Global Constraints). Con 15 s, el cliente cortaría justo cuando el servidor termina.
 - `transporte_http.dart`: `Future<({int estado, Uint8List cuerpo})> enviarHttp(HttpClient Function() crear, Uri url, String metodo, {String? auth, List<int>? cuerpo, String tipo = 'application/json', required Duration tope})`.
 
 Reglas del transporte (todas obligatorias):
 
 - Un `HttpClient` por llamada, `connectionTimeout = tope`, `idleTimeout = 5 s`, cerrado con `close(force: true)` en `finally`.
-- Cabeceras: `authorization` si hay `auth`; si hay cuerpo, `content-type` (`application/json; charset=utf-8` o `application/octet-stream`), `content-length` y `x-amz-content-sha256: <sha256Hex(cuerpo)>`. `user-agent: BlueTalk` (sin versión ni modelo del teléfono).
+- Cabeceras: `x-bt-auth` si hay `auth` (revisión 9-dic: antes `authorization`; **nunca** se envía `authorization`, porque CloudFront con OAC la sobrescribe y el servidor no la lee); si hay cuerpo, `content-type` (`application/json; charset=utf-8` o `application/octet-stream`), `content-length` y `x-amz-content-sha256: <sha256Hex(cuerpo)>`. Todo `PUT` y `POST` tiene cuerpo, así que todos llevan `x-amz-content-sha256`. `user-agent: BlueTalk` (sin versión ni modelo del teléfono).
 - Toda la llamada (abrir, enviar y leer) va dentro de un solo `.timeout(tope)`.
 - Respuesta de más de 307 200 bytes: se corta y da `ErrorNube(servidor)`.
 - `SocketException`, `HandshakeException`, `HttpException`, `TlsException` y `TimeoutException` se convierten en `ErrorNube(red)`. Nada de esto se registra con `print` ni `debugPrint`.
@@ -364,7 +366,9 @@ Cuerpos exactos:
 - [ ] **Step 2:** `test/core/nube/cliente_falso.dart`: `ClienteNubeFalso implements ClienteNube` en memoria, para los planes 3–6. Guarda `dias` por `fid` (sobrescribe por `d`), `respaldo` por `fid`, cuenta llamadas por método (`llamadas['subirDias']`), aplica 4 096 y 262 144 bytes y lanza `ErrorNube(fallo)` si la prueba asigna `fallo`. Con `borrarFamilia`, olvida el `fid`, y desde entonces sus llamadas con `BT1` lanzan `ErrorNube(token)`.
 - [ ] **Step 3: pruebas que fallan** (`cliente_nube_http_test.dart`; solo `test()`, nunca `testWidgets`, y `setUpAll(() => HttpOverrides.global = null)` para usar sockets reales del bucle local):
   - `activar_envia_el_json_exacto_y_lee_hasta`: el cuerpo recibido decodifica a las 4 claves exactas; `x-amz-content-sha256` es igual a `sha256Hex` del cuerpo recibido; respuesta `201 {"hasta":1795737600}` → `1795737600`.
-  - `subir_dias_envia_base64_estandar_y_autorizacion`: `authorization == 'BT1 <fid>.<wtok>'` (credenciales del Apéndice A) y `b` decodifica con `base64.decode` a los bytes enviados.
+  - `subir_dias_envia_base64_estandar_y_autorizacion`: `x-bt-auth == 'BT1 <fid>.<wtok>'` (credenciales del Apéndice A), **no** hay cabecera `authorization` (revisión 9-dic) y `b` decodifica con `base64.decode` a los bytes enviados.
+  - (revisión 9-dic) `todo_put_y_post_lleva_el_sha_del_cuerpo`: para `subirDias`, `subirRespaldo`, `activar` y `enviarContadores`, `x-amz-content-sha256` es igual a `sha256Hex` de los bytes que recibió el servidor falso.
+  - (revisión 9-dic) `activar_espera_mas_que_el_resto`: con `tope: Duration(milliseconds: 300)` y un falso que responde a los 500 ms, `activar` devuelve `hasta` y `leerRespaldo` da `ErrorNube(red)`.
   - `ocho_dias_o_bloque_de_4097_no_salen`: `ArgumentError` y el servidor no recibe ninguna petición.
   - `leer_dias_descarta_items_rotos`: `{"dias":[{"d":"2026-11-26","b":"AQID"},{"d":"x","b":"AQID"},{"d":"2026-11-27"}]}` → una sola entrada.
   - `leer_respaldo_404_da_null`.

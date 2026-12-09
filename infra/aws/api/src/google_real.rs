@@ -19,7 +19,7 @@ const URL_TOKEN: &str = "https://oauth2.googleapis.com/token";
 const PUBLISHER: &str = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 const INTEGRITY: &str = "https://playintegrity.googleapis.com/v1";
 const ALCANCE: &str = "https://www.googleapis.com/auth/androidpublisher https://www.googleapis.com/auth/playintegrity";
-/// Tope por llamada a Google; cabe en los 5 s de la Lambda.
+/// Tope por llamada a Google; hasta 4 llamadas caben en los 15 s de la Lambda.
 const TIEMPO_MAX: Duration = Duration::from_secs(3);
 /// El token OAuth se renueva cuando le quedan menos de 60 s.
 const MARGEN_TOKEN: u64 = 60;

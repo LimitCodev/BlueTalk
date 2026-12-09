@@ -94,6 +94,12 @@ String semanaIso(DateTime d) {
 /// Lunes y domingo (claves `AAAA-MM-DD`) de la semana ISO anterior a [hoy].
 ({String semana, String desde, String hasta}) semanaAnterior(DateTime hoy);
 
+/// (revisión 9-dic) `c` canónico del contrato (Plan 1): pares
+/// `funcion=tramo` ordenados por `funcion` y unidos por `,`. Las funciones
+/// son ASCII, así que `compareTo` da el mismo orden de bytes que el servidor.
+String cCanonico(Map<String, String> c) =>
+    (c.keys.toList()..sort()).map((f) => '$f=${c[f]}').join(',');
+
 /// Tramos de las 6 funciones para los días [desde]..[hasta] (incluidos).
 Map<String, String> contarSemana({
   required String desde,
@@ -134,6 +140,9 @@ Las claves `AAAA-MM-DD` se comparan como texto: el orden lexicográfico coincide
 
     Esperado: `{'comunicar': '6-20', 'aprender': '1-5', 'rutinas': '1-5', 'salud': '1-5', 'calma': '1-5', 'voces': '0'}`.
   - Con listas vacías: las 6 funciones en `'0'`.
+  - (revisión 9-dic) `cCanonico`, con el vector del **Apéndice A del Plan 2**:
+    - `cCanonico({'rutinas': '1-5', 'comunicar': '21+'}) == 'comunicar=21+,rutinas=1-5'` (el orden de entrada no importa);
+    - `await sha256Hex(utf8.encode('2026-W48|1.0.0|${cCanonico({'rutinas': '1-5', 'comunicar': '21+'})}')) == '95e39cfd94634f11abcd94a61bb31fd73734e9853de559e56fd7e399b0cc3e46'`. Es el mismo `requestHash` que exige `infra/aws/api/src/contadores.rs`.
 - [ ] **Step 2:** `timeout 300 flutter test test/padre/familia/contadores_test.dart`. Esperado: FAIL.
 - [ ] **Step 3:** implementar (≤100 líneas).
 - [ ] **Step 4:** `timeout 600 flutter analyze` y `timeout 300 flutter test test/padre/`. Esperado: verde.
@@ -156,10 +165,10 @@ Las claves `AAAA-MM-DD` se comparan como texto: el orden lexicográfico coincide
   ```dart
   /// Versión que viaja en los contadores. Igual a `version:` de pubspec.yaml
   /// sin el `+build` (lo vigila test/core/nube/version_app_test.dart).
-  const versionApp = '0.1.0';
+  const versionApp = '1.0.0';
   ```
 
-  El Plan 7 la sube a `1.0.0` junto con `pubspec.yaml`.
+  (revisión 9-dic) Antes decía `'0.1.0'`, que no coincide con `pubspec.yaml` (`version: 1.0.0+1` desde `18d6dd1`). Al ejecutar este plan, `versionApp` es la versión de `pubspec.yaml` **de ese momento**, sin el `+build`: hoy `1.0.0`. El Plan 7 (Tarea 3) sube las dos a la versión con nube, `1.1.0+2` y `'1.1.0'`.
 - En `VozNatural`, el parámetro `void Function()? alSonar`. Se llama solo cuando `reproducir` devolvió `true`. En `ttsSpeakerProvider` es `alSonar: () => registrarUso(ref, 'voces')`.
 - En `contadores_providers.dart`:
 
@@ -190,7 +199,7 @@ final contadoresProvider = FutureProvider<ResultadoContadores>((ref) async { …
 3. Esperar `esperaContadoresProvider`. Si el interruptor está apagado, `noAplica`.
 4. `s = semanaAnterior(hoy)`. Si `bluetalk_contadores_enviada == s.semana`, `yaEnviada`. Si `bluetalk_contadores_intento == hoy`, `yaIntentado`. Si no, guardar `bluetalk_contadores_intento = hoy`.
 5. `await repo.flush()`, `repo.rango(s.desde, s.hasta)`, los ánimos y el registro. Con eso, `c = contarSemana(…)`.
-6. `token = await integridad.token(await sha256Hex(utf8.encode('${s.semana}|$versionApp')))`. Es un token nuevo en cada intento y no se guarda. Si es `null`, `error`.
+6. `token = await integridad.token(await sha256Hex(utf8.encode('${s.semana}|$versionApp|${cCanonico(c)}')))`, con la **misma** `c` que se envía en el paso 7. Es un token nuevo en cada intento y no se guarda. Si es `null`, `error`. (revisión 9-dic) Antes el hash no llevaba `c`: el servidor (`src/contadores.rs`) exige `sha256("<semana>|<version>|<c canónico>")` y respondería `401` a todos los envíos.
 7. `await cliente.enviarContadores(semana: s.semana, version: versionApp, c: c, integridad: token)`. Después, `bluetalk_contadores_enviada = s.semana` y `enviada`.
 8. Cualquier `ErrorNube` da `error`. Ninguna excepción sale del provider.
 
@@ -201,7 +210,7 @@ final contadoresProvider = FutureProvider<ResultadoContadores>((ref) async { …
     - **Encendido**, con datos de la semana 47:
       - el resultado es `enviada`;
       - el falso recibió `semana: '2026-W47'`, `version: versionApp` y exactamente las 6 claves de `funcionesContador`, con valores dentro de los 4 tramos;
-      - `integridad.hashes.single == sha256Hex('2026-W47|$versionApp')`;
+      - `integridad.hashes.single == await sha256Hex(utf8.encode('2026-W47|$versionApp|${cCanonico(cRecibida)}'))`, donde `cRecibida` es la `c` que recibió el falso (revisión 9-dic: antes `sha256Hex('2026-W47|$versionApp')`, sin `c`);
       - `bluetalk_contadores_enviada == '2026-W47'`.
     - Segundo arranque en la misma semana: `yaEnviada`, sin llamadas.
     - Con `fallo = red`: `error`. Un segundo arranque el mismo día da `yaIntentado`. Al día siguiente, otro intento.

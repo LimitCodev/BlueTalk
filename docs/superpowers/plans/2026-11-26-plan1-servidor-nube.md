@@ -18,13 +18,13 @@
 4. Sincronización: subir días, teléfono lector por QR, copia de seguridad, restaurar y borrar.
 5. Voces: generar con Polly, publicar en `/voces/` y reproductor `MediaPlayer`.
 6. Contadores de investigación con permiso del adulto.
-7. Legal, Seguridad de los datos, capturas, `1.0.0+1` y AAB.
+7. Legal, Seguridad de los datos, capturas, `1.1.0+2` y AAB (revisión 9-dic: antes `1.0.0+1`, que salió sin nube).
 
 ## Global Constraints
 
 - Carpeta del servidor: `infra/aws/api/` (crate `bluetalk-api`). Plantilla: `infra/aws/api.yaml`.
 - Región `us-east-1`. Paquete `com.limitcodev.bluetalk`. Producto `bluetalk_familia`.
-- Lambda: `provided.al2023`, `arm64`, `MemorySize: 128`, `Timeout: 5`, `ReservedConcurrentExecutions: 10`, logs con retención de 3 días.
+- Lambda: `provided.al2023`, `arm64`, `MemorySize: 128`, `Timeout: 15`, `ReservedConcurrentExecutions: 10`, logs con retención de 3 días. (revisión 9-dic) El timeout pasa de 5 a 15 s: la activación encadena hasta 4 llamadas a Google de 3 s cada una (token OAuth, Integrity, suscripción y reconocer), más DynamoDB.
 - DynamoDB: `PAY_PER_REQUEST`, `MaxReadRequestUnits: 50`, `MaxWriteRequestUnits: 50`, TTL en el atributo `ttl`.
 - Cuerpo máximo: 300 KB (307 200 bytes). Bloque de día: 4 096 bytes como máximo, 7 días por llamada. Copia de seguridad: 262 144 bytes.
 - Cuotas diarias por familia: `PUT /dias` 10, `GET /dias` 60, `PUT /respaldo` 4, `GET /respaldo` 10.
@@ -49,7 +49,8 @@
 | `POST /v1/contadores` | ninguna | JSON `{"semana":"AAAA-Www","version","c":{funcion:tramo},"integridad"}` | `204` |
 
 - `fid` cumple `^[a-z2-7]{26}$`; `wh` es el SHA-256 de `wtok` en 64 caracteres hexadecimales en minúscula.
-- Cabecera: `Authorization: BT1 <fid>.<wtok>`, donde `wtok` es base64url sin relleno de 43 caracteres.
+- Cabecera: `X-BT-Auth: BT1 <fid>.<wtok>`, donde `wtok` es base64url sin relleno de 43 caracteres. (revisión 9-dic) Antes era `Authorization`: con OAC sobre una Lambda Function URL, CloudFront **sobrescribe** `Authorization` con su firma SigV4, así que la credencial de la familia viaja en `X-BT-Auth`. El cliente nunca envía `Authorization`. «`BT1`» en la tabla significa esta cabecera.
+- (revisión 9-dic) Todo `PUT` y `POST` (también `POST /v1/familia` y `POST /v1/contadores`) lleva `x-amz-content-sha256: <hex(sha256(cuerpo))>` en minúscula: CloudFront con OAC lo exige para firmar el cuerpo hacia la Function URL. `GET` y `DELETE` van sin cuerpo y sin esa cabecera.
 - Integrity: `requestHash` es el hexadecimal de `sha256("<fid>|<wh>")` en la activación (con `wh` en hexadecimal; el veredicto debe tener como máximo 300 000 ms de antigüedad y 60 000 ms de adelanto), y de `sha256("<semana>|<version>|<c canónico>")` en los contadores (`c canónico` = pares `funcion=tramo` ordenados por `funcion` en orden de bytes y unidos por `,`; ej. `2026-W48|1.0.0|comunicar=21+,rutinas=1-5`). Cada token de Integrity de contadores es de un solo uso (el servidor guarda 10 min el `sha256("<requestHash>|<timestampMillis>")` del veredicto verificado, no el texto del token, y la segunda vez responde `401 token`).
 - `funcion` admite `comunicar`, `aprender`, `rutinas`, `salud`, `calma` y `voces`. `tramo` admite `0`, `1-5`, `6-20` y `21+`. `semana` solo puede ser la semana ISO actual o la anterior.
 
@@ -58,8 +59,10 @@
 1. **Familia con la suscripción cancelada o reembolsada.** Al pasar las 24 h de caché debe recibir `402` al escribir, y `200` al leer mientras no pasen 30 días desde `fin` (Tarea 3).
 2. **Dos activaciones simultáneas con el mismo token desde 4 teléfonos.** Nunca debe haber más de 3 `fid`; la escritura de la ligadura es condicional (Tareas 2 y 6).
 3. **Reintento del cliente tras un fallo de red.** Repetir `PUT /dias` con los mismos días los sobrescribe sin duplicarlos y consume cuota; repetir `POST /familia` devuelve `200` (Tareas 2 y 3).
-4. **Google caído o lento.** Debe responder `500 interno` sin marcar la familia como vencida ni borrar nada, y el `timeout` de `reqwest` (3 s) cabe en los 5 s de la Lambda (Tareas 3 y 7).
-5. **Cabecera `Authorization` mal formada** (sin punto, `fid` inválido, base64 roto): `401`, nunca `500` ni un pánico (Tarea 2).
+4. **Google caído o lento.** Debe responder `500 interno` sin marcar la familia como vencida ni borrar nada, y las hasta 4 llamadas de 3 s (`timeout` de `reqwest`) caben en los 15 s de la Lambda (Tareas 3, 7 y 9; revisión 9-dic).
+5. **Cabecera `X-BT-Auth` mal formada** (sin punto, `fid` inválido, base64 roto): `401`, nunca `500` ni un pánico (Tareas 2 y 8; revisión 9-dic).
+6. **(revisión 9-dic) Familia vencida que insiste.** Tras una respuesta negativa de Google, durante 1 h no se vuelve a consultar a Google para esa familia (Tarea 7b).
+7. **(revisión 9-dic) Ligadura ocupada por teléfonos abandonados.** Un `fid` sin uso desde hace más de 30 días, o cuya familia ya no existe, deja de ocupar uno de los 3 cupos (Tarea 7b).
 
 ---
 
@@ -220,7 +223,7 @@
   - Una petición válida da `204`, y el almacén queda con `C#2026-W48 comunicar#6-20 == 1`.
   - Una función fuera de la lista da `400`; también un tramo fuera de la lista.
   - Una semana de hace 2 semanas da `400`.
-  - Un `hash_peticion` que no coincide con `sha256("2026-W48|1.0.0")` da `401`.
+  - Un `hash_peticion` que no coincide con `sha256("<semana>|<version>|<c canónico>")` da `401` (revisión 9-dic: antes decía `sha256("2026-W48|1.0.0")`; manda el contrato y `src/contadores.rs`).
   - Más de 6 claves en `c` da `400`.
   - El almacén nunca guarda la `version` ni nada que identifique al emisor. Se comprueba que el doble solo tiene claves `C#…`.
 - [ ] **Step 2:** `cargo test --test contadores`. Esperado: FAIL.
@@ -302,25 +305,119 @@
 - [ ] **Step 4:** `cargo test`. Esperado: PASS.
 - [ ] **Step 5:** commit `FEAT: cliente de Google Play (suscripciones e Integrity)`.
 
+### Tarea 7b: caché negativa de la suscripción y purga de la ligadura (revisión 9-dic)
+
+Tarea correctiva, antes de la Tarea 8. Arregla dos huecos de las Tareas 3 y 6:
+- Una familia vencida llama a Google en **cada** petición, porque `hasta` nunca se renueva cuando Google dice «inactiva». Gasta cuota de Android Publisher y alarga cada respuesta hasta 6 s.
+- Un `fid` abandonado (teléfono perdido, familia borrada a medias) ocupa para siempre uno de los 3 cupos del pago.
+
+**Files:**
+- Modify: `src/vigencia.rs`, `src/familia.rs`, `src/estado.rs` (método nuevo del trait), `src/dynamo.rs`
+- Modify: `tests/comun/mod.rs` (`AlmacenMemoria` implementa el método nuevo)
+- Test: `tests/dias.rs`, `tests/familia.rs`, `tests/dynamo_emu.rs`
+
+**Interfaces:**
+- Consumes: `exigir_vigencia`, `GRACIA_LECTURA` (Tarea 3), `activar`, `FIDS_POR_PAGO` (Tarea 2), `Almacen::vigencia` y `Almacen::alta` (Tareas 2 y 6).
+- Produces:
+  - `pub const CACHE_NEGATIVA: u64 = 3_600;` en `src/vigencia.rs`.
+  - `pub const LIGADURA_SIN_USO: u64 = 2_592_000;` (30 días) en `src/familia.rs`.
+  - Método nuevo de `Almacen`: `purgar_ligadura(&self, token_hash: &str, antes_de: u64) -> ()`. Quita de `T#<token_hash>` cada `fid` cuyo `F#<fid>/META` no exista o tenga `hasta < antes_de`. No borra datos de ninguna familia: solo libera el cupo.
+
+**(a) Caché negativa.** Regla que distingue las dos cachés sin atributos nuevos: la positiva siempre cumple `hasta <= fin` (porque `hasta = min(fin, ahora + 86 400)`), así que `fin <= ahora < hasta` solo puede ser una negativa.
+
+`exigir_vigencia` queda así:
+
+```rust
+if f.hasta > ahora {
+    if f.fin > ahora {
+        return Ok(()); // caché positiva
+    }
+    return gracia(uso, f.fin, ahora); // caché negativa: sin llamar a Google
+}
+let s = e.google.suscripcion(&f.token).await?;
+if s.activa && s.producto == e.cfg.producto && s.fin > ahora {
+    return e.almacen.vigencia(&f.fid, s.fin.min(ahora + CACHE_SUSCRIPCION), s.fin).await;
+}
+// Google dijo «inactiva»: se recuerda 1 h. `fin` nunca pasa de `ahora`, para que la gracia
+// de lectura cuente desde hoy si la compra se reembolsó antes de su fin.
+let fin = f.fin.min(ahora);
+e.almacen.vigencia(&f.fid, ahora + CACHE_NEGATIVA, fin).await?;
+gracia(uso, fin, ahora)
+```
+
+`gracia(uso, fin, ahora)` es la regla que ya existe: `Leer` vale si `ahora < fin + GRACIA_LECTURA`; si no, `402`. Si Google **falla** (`500`), no se escribe nada, como hasta ahora. Una nueva compra sigue funcionando: `POST /v1/familia` reescribe `hasta` y `fin` con `Alta::YaExistia`.
+
+**(b) Purga de la ligadura.** En `activar`, si `alta` devuelve `Llena`:
+1. `e.almacen.purgar_ligadura(&th, ahora.saturating_sub(LIGADURA_SIN_USO)).await?`
+2. Reintentar `alta` **una sola vez** con los mismos datos.
+3. Si vuelve a dar `Llena`, `409 lleno`.
+
+`hasta` se renueva en cada petición que pasa por `exigir_vigencia` con la caché vencida, así que `hasta < ahora − 30 días` significa «este teléfono no usó la nube en 30 días». La familia purgada conserva sus datos y su acceso de lectura mientras el pago siga vigente; si vuelve a activarse, `alta` la liga otra vez con el tope de 3. *shortcut: un teléfono purgado que vuelve puede convivir con el que ocupó su cupo; si se abusa, contar los `fid` por token también en `exigir_vigencia`.*
+
+`AlmacenDynamo::purgar_ligadura`:
+- `GetItem` consistente de `T#<token_hash>/META`; sin ítem o sin `fids`, no hace nada.
+- Un `GetItem` consistente de `F#<fid>/META` por cada `fid` (3 como máximo).
+- Si hay algo que quitar, un solo `UpdateItem` con `DELETE #fids :viejos` (conjunto `SS`). Sin condición: quitar un `fid` que ya no está no hace nada.
+
+- [ ] **Step 1: pruebas que fallan, en memoria.**
+  - `tests/dias.rs`:
+    - `google_inactiva_se_recuerda_una_hora`: con la caché vencida y Google inactiva, dos `PUT /dias` seguidos dan `402` y `google.consultas == 1`. Con `ahora + 3_601`, la siguiente vuelve a consultar (`google.consultas == 2`).
+    - `cache_negativa_respeta_la_gracia_de_lectura`: tras el `402` al escribir, un `GET /dias` dentro de la hora da `200` si `ahora < fin + 2_592_000` y `402` si no, sin consultar a Google.
+    - `reembolso_antes_del_fin_cuenta_la_gracia_desde_hoy`: familia con `fin = ahora + 10 días`, `hasta` vencido y Google inactiva. Después, `almacen.familia(fid).fin == ahora`.
+    - `nueva_compra_levanta_la_cache_negativa`: tras el `402`, un `POST /familia` con una compra activa da `200` y el siguiente `PUT /dias` da `204`.
+    - La prueba que ya existe `si_google_falla_da_500_y_no_cambia_la_familia` sigue en verde.
+  - `tests/familia.rs`:
+    - `cupo_de_un_fid_sin_uso_en_30_dias_se_libera`: 3 altas en `t0` (Google con `fin` lejano). Dos de ellas se renuevan con `almacen.vigencia(fid, t1 + 86_400, fin)`, con `t1 = t0 + 2_592_000`. Un cuarto `fid` en `t0 + 86_400 + 2_592_001` da `201`, y la ligadura queda con 3 `fid`: los dos renovados y el nuevo.
+    - `cupo_de_un_fid_sin_familia_se_libera`: 3 altas; se quita a mano el `META` de uno en el doble (borrado a medias); el cuarto da `201`.
+    - `con_3_fids_en_uso_sigue_dando_409`: 3 altas recientes; el cuarto da `409` y la ligadura no cambia.
+- [ ] **Step 2:** `cargo test --test dias --test familia`. Esperado: FAIL.
+- [ ] **Step 3:** implementar (a) y (b) en `vigencia.rs`, `familia.rs`, `estado.rs` y `AlmacenMemoria`.
+- [ ] **Step 4:** `cargo test`. Esperado: PASS.
+- [ ] **Step 5:** cargar la skill `probar-aws`. Presentar al dueño las operaciones nuevas (`GetItem`, `UpdateItem`) y **pedir permiso** antes de ejecutar.
+- [ ] **Step 6: pruebas que fallan, en el emulador** (`tests/dynamo_emu.rs`):
+  - `vigencia_negativa_guarda_hasta_y_fin`: tras `vigencia(fid, ahora + 3_600, ahora)`, el ítem tiene esos `hasta` y `fin`.
+  - `purgar_ligadura_quita_solo_viejos_o_inexistentes`: 3 `fid` en un token; uno con `hasta` antiguo, otro sin `META` y otro reciente. Después de purgar, la ligadura solo tiene el reciente y los datos `F#…` de los otros dos siguen ahí.
+- [ ] **Step 7:** `aws-emu medir --esperadas GetItem,UpdateItem -- cargo test --features emu --test dynamo_emu`. Esperado: FAIL; implementar `AlmacenDynamo::purgar_ligadura`; repetir. Esperado: PASS, con las operaciones medidas.
+- [ ] **Step 8:** `cargo clippy --all-targets -- -D warnings`. Esperado: 0 avisos.
+- [ ] **Step 9:** commit `FIX: cache negativa de la suscripcion y purga de cupos sin uso`.
+
 ### Tarea 8: `main.rs` y binario arm64
 
 **Files:**
 - Create: `src/main.rs`
-- Modify: `Cargo.toml`, perfil `[profile.release]` con `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"` y `strip = true`.
+- Modify: `Cargo.toml`:
+  - (revisión 9-dic) dependencias nuevas en `[dependencies]`: `lambda_http` y `aws-sdk-ssm` (las dos aprobadas en la spec §11), con `default-features = false` y las mismas *features* de cliente HTTPS y `rt-tokio` que `aws-sdk-dynamodb`;
+  - (revisión 9-dic) `tokio` pasa a tener en `[dependencies]` las *features* `macros` y `rt-multi-thread`, además de `sync` y `time` (hoy solo están en `[dev-dependencies]`);
+  - perfil `[profile.release]` con `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"` y `strip = true`.
+- Modify (revisión 9-dic): `src/http.rs` y `src/rutas.rs` (campo `detalle`, ver abajo).
+- Test (revisión 9-dic): `tests/rutas.rs`.
 
 **Interfaces:**
-- Consumes: `AlmacenDynamo` (Tarea 6), `GoogleReal` (Tarea 7) y `atender` (Tarea 1).
+- Consumes: `AlmacenDynamo` (Tarea 6), `GoogleReal` y `cuenta_desde_json` (Tarea 7) y `atender` (Tarea 1).
 - `main`:
   - Lee las variables `TABLA`, `PARAM_GOOGLE`, `PAQUETE` y `PRODUCTO`.
   - En el arranque en frío lee el parámetro SSM con `with_decryption(true)`, una sola vez.
-  - Convierte `lambda_http::Request` en `Peticion`: `consulta` sale de `uri().query()` y `auth` de la cabecera `authorization`.
-  - Calcula `ahora` con `SystemTime::now()`.
-  - Configura `tracing` en nivel `warn`, sin cuerpos.
+  - (revisión 9-dic) Construye el estado una sola vez, así:
 
-- [ ] **Step 1:** `cargo lambda build --release --arm64`. Esperado: `target/lambda/bluetalk-api/bootstrap`.
-- [ ] **Step 2:** `ls -l target/lambda/bluetalk-api/bootstrap`. Anotar el tamaño en el informe; se espera menos de 10 MB.
-- [ ] **Step 3:** `cargo test && cargo clippy --all-targets -- -D warnings`. Esperado: PASS y 0 avisos.
-- [ ] **Step 4:** commit `FEAT: arranque de la Lambda y perfil release minimo`.
+    ```rust
+    let aws = aws_config::load_defaults(BehaviorVersion::latest()).await;
+    let json = /* GetParameter(PARAM_GOOGLE, with_decryption(true)) */;
+    let google = GoogleReal::nuevo(cuenta_desde_json(&json)?, &paquete, &producto)?;
+    let almacen = AlmacenDynamo::nuevo(aws_sdk_dynamodb::Client::new(&aws), tabla);
+    let estado = Estado { almacen, google, cfg: Config { paquete, producto } };
+    ```
+
+    `producto` es **el mismo** `String` en `GoogleReal::nuevo` y en `Config`: los dos deciden si la compra es de `bluetalk_familia`. `json` no se guarda ni se registra; sale del ámbito tras `cuenta_desde_json`.
+  - Convierte `lambda_http::Request` en `Peticion`: `consulta` sale de `uri().query()` y `auth` de la cabecera **`x-bt-auth`** (revisión 9-dic: no `authorization`, que CloudFront reescribe con la firma de OAC).
+  - Calcula `ahora` con `SystemTime::now()`.
+  - (revisión 9-dic) Logs: el `tracing` que reexporta `lambda_http` (`lambda_http::tracing`), iniciado con su suscriptor por defecto, que toma el nivel de `AWS_LAMBDA_LOG_LEVEL` (`WARN` por el `LoggingConfig` de la Tarea 9). Confirmar el nombre de la función con context7 para la versión de `lambda_http` que se instale. Nunca se registran cuerpos, cabeceras, IP, `fid` ni tokens.
+  - (revisión 9-dic) Lo único que se registra es el texto de `ErrorApi::Interno`, con `tracing::warn!`. Para eso, `Respuesta` gana `pub detalle: Option<String>`: `None` en los constructores, y `atender` lo rellena con el texto de `Interno` (que ya no lleva tokens ni URL, Tarea 7). El cuerpo sigue siendo `{"error":"interno"}`.
+
+- [ ] **Step 1 (revisión 9-dic): prueba que falla.** En `tests/rutas.rs`, `error_interno_deja_detalle_para_el_log_y_no_en_el_cuerpo`: con `GoogleFalso` que falla, la respuesta es `500`, el cuerpo es exactamente `{"error":"interno"}` y `detalle` es `Some(_)`. Una respuesta `401` tiene `detalle == None`. `cargo test --test rutas`: FAIL; implementar; PASS.
+- [ ] **Step 2:** `cargo lambda build --release --arm64`. Esperado: `target/lambda/bluetalk-api/bootstrap`.
+- [ ] **Step 3:** `ls -l target/lambda/bluetalk-api/bootstrap`. Anotar el tamaño en el informe; se espera menos de 10 MB.
+- [ ] **Step 4:** `cargo test && cargo clippy --all-targets -- -D warnings`. Esperado: PASS y 0 avisos.
+- [ ] **Step 5:** commit `FEAT: arranque de la Lambda y perfil release minimo`.
 
 ### Tarea 9: plantilla SAM, prueba sin red y script de despliegue en simulación
 
@@ -344,14 +441,17 @@
   - `Distribucion`:
     - Origen: la Function URL.
     - Comportamiento por defecto con `CachePolicyId` CachingDisabled (`4135ea2d-6df8-44a3-9df3-4b5a84be39ad`) y `OriginRequestPolicyId` AllViewerExceptHostHeader (`b689b0a8-53d0-40ab-baf2-68738e2966ac`).
+    - (revisión 9-dic) Esa política de origen reenvía todas las cabeceras del cliente salvo `Host`, así que llegan `X-BT-Auth` y `x-amz-content-sha256`. Si se cambia por una política propia, debe incluir `X-BT-Auth` en su lista de cabeceras. `Authorization` no sirve para la familia: OAC la sobrescribe.
     - `AllowedMethods` con los 7 métodos y `PriceClass_All`.
     - `WebACLId: !GetAtt Waf.Arn`.
-  - `Waf`: `AWS::WAFv2::WebACL` con `Scope: CLOUDFRONT` y 4 reglas.
+  - `Waf`: `AWS::WAFv2::WebACL` con `Scope: CLOUDFRONT` y 5 reglas (revisión 9-dic: antes 4; 5 es el máximo del plan Free).
     1. `LimitePorIp`: `RateBasedStatement` con `Limit: 300`, `EvaluationWindowSec: 300` y `AggregateKeyType: IP`.
     2. `SoloRutasConocidas`: bloquea si la URI no cumple `^/v1/(familia|dias|respaldo|contadores)$`.
     3. `AlertaActivacion`: limita `POST /v1/familia` a 10 peticiones cada 5 minutos por IP.
-    4. `AWSManagedRulesCommonRuleSet` con `RuleActionOverrides` en `Count` para `SizeRestrictions_BODY`, porque bloquea cuerpos de más de 8 KB y rompería `/respaldo`.
+    4. (revisión 9-dic) `LimiteContadores`: limita `POST /v1/contadores` a 10 peticiones cada 5 minutos por IP (`RateBasedStatement` con `ScopeDownStatement` sobre la ruta y el método, como la regla 3). Cada envío gasta una verificación de Integrity, y el cliente solo manda uno por semana.
+    5. `AWSManagedRulesCommonRuleSet` con `RuleActionOverrides` en `Count` para `SizeRestrictions_BODY`, porque bloquea cuerpos de más de 8 KB y rompería `/respaldo`.
   - `TemaGasto`: `AWS::SNS::Topic`.
+  - (revisión 9-dic) `PoliticaTemaGasto`: `AWS::SNS::TopicPolicy` sobre `TemaGasto` que permite `SNS:Publish` al principal de servicio `budgets.amazonaws.com`. Sin ella, el aviso del 100 % no llega a `Corte`. **NO VERIFICADO**: que Budgets la necesite con el cifrado por defecto del tema y que no pida también condiciones `aws:SourceAccount`; confirmarlo en la documentación de Budgets al desplegar y anotarlo.
   - `Presupuesto`: `AWS::Budgets::Budget` de 10 USD al mes.
     - Avisos por correo a 30 % real y 50 % previsto: 3 y 5 USD.
     - Aviso a SNS al 100 % real.
@@ -362,12 +462,13 @@
   - Salidas: `UrlApi`, que es el dominio de CloudFront.
 
 - [ ] **Step 1: pruebas que fallan.** `test_api.py`, con `unittest` como `test_plantilla.py`:
-  - `test_lambda_minima`: arquitectura `arm64`, 128 MB, timeout 5 y concurrencia 10.
+  - `test_lambda_minima`: arquitectura `arm64`, 128 MB, timeout 15 (revisión 9-dic) y concurrencia 10.
   - `test_url_solo_con_iam`: `AuthType == "AWS_IAM"`.
+  - (revisión 9-dic) `test_origen_reenvia_x_bt_auth`: el comportamiento por defecto usa `b689b0a8-53d0-40ab-baf2-68738e2966ac` o, si es una política propia, su lista de cabeceras contiene `X-BT-Auth`.
   - `test_tabla_con_tope_y_ttl`: `MaxReadRequestUnits == 50 == MaxWriteRequestUnits` y `TimeToLiveSpecification.AttributeName == "ttl"`.
   - `test_logs_3_dias`.
-  - `test_waf_reglas`: límite 300, la regex de rutas y `SizeRestrictions_BODY` en `Count`.
-  - `test_presupuesto_y_corte`: límite 10, umbrales 30, 50 y 100, y un `Corte` que solo puede `PutFunctionConcurrency`.
+  - `test_waf_reglas`: 5 reglas, límite 300, la regex de rutas, una regla de tasa para `/v1/familia` y otra para `/v1/contadores` (las dos con límite 10; revisión 9-dic) y `SizeRestrictions_BODY` en `Count`.
+  - `test_presupuesto_y_corte`: límite 10, umbrales 30, 50 y 100, un `Corte` que solo puede `PutFunctionConcurrency` y (revisión 9-dic) una `AWS::SNS::TopicPolicy` sobre `TemaGasto` con `SNS:Publish` para `budgets.amazonaws.com`.
   - `test_sin_registros_de_acceso`: la distribución no tiene `Logging`.
 - [ ] **Step 2:** `python3 -m unittest discover -s infra/aws -p 'test_*.py'`. Esperado: FAIL en `test_api` y PASS en `test_plantilla`.
 - [ ] **Step 3:** escribir `api.yaml`, `cfn.py` y `desplegar_api.sh`. El script carga `comun.sh`, compila con `cargo lambda`, ejecuta `sam deploy` con `PILA=bluetalk-api` y simula por defecto.

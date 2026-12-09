@@ -38,7 +38,7 @@ BlueTalk se publica con una suscripción mensual que paga servicios reales en AW
 
 ## 3. Restricciones
 
-- **Política de Familias:** el público incluye menores de 13 años. La compra y la vinculación van detrás del PIN del adulto, y no se usan identificadores de publicidad.
+- **Política de Familias:** el público incluye menores de 13 años. La compra y la vinculación van detrás del PIN del adulto, y no se usan identificadores de publicidad. (revisión 9-dic) También la gestión de la suscripción: el botón que abre «Suscripciones» de Google Play solo existe dentro del modo padre.
 - **Play Billing Library 8 o superior** (obligatoria desde el 31-ago-2026): `in_app_purchase` ≥ 3.3.
 - **Seguridad de los datos:** lo cifrado de extremo a extremo no se declara (ayuda de Play Console, respuesta 10787469). Sí se declaran los contadores de investigación (D-1) y, probablemente, el token de compra (**NO VERIFICADO**: confirmar si cuenta como «historial de compras»).
 - **Ley 29733 (Perú):** transferencia internacional de datos e inscripción del banco de datos. Revisarlo con un abogado (`solo-el-dueno-2026-11-26.md` §3).
@@ -101,18 +101,22 @@ Total: **menos de 0,001 USD**. La suscripción deja unos 9 USD netos por familia
 
 ## 7. API (todas las rutas bajo `/v1`, cuerpo JSON y cifrado de bloques en base64)
 
-Autenticación: `Authorization: BT1 <fid>.<wtok>`. El servidor compara `SHA-256(wtok)` en tiempo constante. CloudFront con OAC exige la cabecera `x-amz-content-sha256` en POST y PUT; la calcula el cliente.
+Autenticación: `X-BT-Auth: BT1 <fid>.<wtok>`. El servidor compara `SHA-256(wtok)` en tiempo constante. CloudFront con OAC exige la cabecera `x-amz-content-sha256` (hex del SHA-256 del cuerpo) en todo POST y PUT; la calcula el cliente.
+
+> **Decisión (revisión 9-dic):** la credencial pasa de `Authorization` a `X-BT-Auth`. Con OAC sobre una Lambda Function URL, CloudFront sobrescribe `Authorization` con su firma SigV4, así que la de la familia nunca llegaría a la Lambda. La política de origen de CloudFront debe reenviar `X-BT-Auth` (Plan 1, Tarea 9).
 
 | Ruta | Quién | Qué hace | Tope por familia |
 |---|---|---|---|
-| `POST /familia` | Teléfono del niño, una vez | Recibe `fid`, `sha256(wtok)`, `purchaseToken` e `integrityToken`. Verifica Integrity (el `requestHash` es `sha256("<fid>|<wh>")` en hexadecimal, y el veredicto no puede tener más de 5 minutos ni estar más de 1 minuto en el futuro) y la suscripción con `subscriptionsv2.get`, la **reconoce** (*acknowledge*) y guarda la familia. Un token de compra se liga a **3 `fid` como máximo** (hasta 3 niños por pago, decisión del dueño); el cuarto recibe `409` | 3 al día por IP (WAF) |
+| `POST /familia` | Teléfono del niño, una vez | Recibe `fid`, `sha256(wtok)`, `purchaseToken` e `integrityToken`. Verifica Integrity (el `requestHash` es `sha256("<fid>|<wh>")` en hexadecimal, y el veredicto no puede tener más de 5 minutos ni estar más de 1 minuto en el futuro) y la suscripción con `subscriptionsv2.get`, la **reconoce** (*acknowledge*) y guarda la familia. Un token de compra se liga a **3 `fid` como máximo** (hasta 3 niños por pago, decisión del dueño); el cuarto recibe `409`. (revisión 9-dic) Antes de dar `409` se liberan los cupos de `fid` sin uso en 30 días o sin familia (Plan 1, Tarea 7b) | 10 cada 5 minutos por IP (WAF; revisión 9-dic: antes decía «3 al día», que no coincidía con la regla del Plan 1) |
 | `PUT /dias` | Teléfono del niño | Hasta 7 días por llamada, 4 KB por día | 10 llamadas al día |
 | `GET /dias?desde=AAAA-MM-DD` | Cualquier teléfono vinculado | `Query` de 62 ítems como máximo | 60 al día |
 | `PUT /respaldo` · `GET /respaldo` | Teléfono del niño o uno nuevo | Una sola copia que se sobrescribe; 256 KB como máximo | 4 escrituras y 10 lecturas al día |
 | `DELETE /familia` | Adulto, tras el PIN | Borra todo lo de ese `fid` (derecho de supresión) | — |
-| `POST /contadores` | Cualquier instalación con permiso del adulto | Ver §9. Sin `fid` y con `integrityToken` | 1 a la semana (en el cliente) y límite de WAF |
+| `POST /contadores` | Cualquier instalación con permiso del adulto | Ver §9. Sin `fid` y con `integrityToken` | 1 a la semana (en el cliente) y 10 cada 5 minutos por IP (WAF; revisión 9-dic) |
 
 **Suscripción en el servidor:** la familia guarda `vigenteHasta = min(fin del periodo, ahora + 24 h)`. Al vencer, la siguiente llamada vuelve a consultar a Google. Así un reembolso o una cancelación se notan en menos de 24 horas sin pagar Pub/Sub ni notificaciones en tiempo real. *shortcut: si la latencia de 24 h llega a importar, se añaden las RTDN de Play.*
+
+(revisión 9-dic) Si Google dice que la suscripción **no** está activa, la respuesta también se guarda 1 hora (caché negativa), para que una familia vencida no llame a Google en cada petición. Una compra nueva la levanta al momento con `POST /familia`. Detalle en el Plan 1, Tarea 7b.
 
 **Cuotas:** un solo `UpdateItem` condicional sobre el contador del día (`ADD n :1` con la condición `n < tope`). Sin lecturas extra.
 
@@ -136,11 +140,14 @@ El cliente reintenta al día siguiente y nunca en bucle.
    - Cuerpo de más de 300 KB: se bloquea.
    - Solo los métodos y rutas conocidos.
    - Reglas administradas básicas.
+   - (revisión 9-dic) `POST /familia` y `POST /contadores`: 10 cada 5 minutos por IP cada una.
+
+   > **Decisión (revisión 9-dic):** con la regla de contadores ya son 5 reglas sin la de tamaño. El Plan 1 (Tarea 9) deja fuera la regla de 300 KB: ese tope lo aplica la Lambda antes de leer el cuerpo (capa 4). Si el dueño prefiere la regla de tamaño en WAF, hay que quitar otra.
 3. **OAC:** la Lambda solo acepta llamadas que pasen por CloudFront. La Function URL directa responde 403.
 4. **Lambda:**
    - Rechaza cuerpos de más de 300 KB antes de leerlos.
-   - Concurrencia reservada de 10. Las cuentas nuevas pueden tener un límite total de 10, así que hay que pedir el aumento (`solo-el-dueno`).
-   - Timeout de 5 s.
+   - Concurrencia reservada de 10. Las cuentas nuevas pueden tener un límite total de 10, así que hay que pedir el aumento (`solo-el-dueno`). (revisión 9-dic) El aumento debe ser a **≥110**: AWS siempre deja 100 de concurrencia sin reservar, así que reservar 10 exige un total de 110 (**NO VERIFICADO** en la cuenta del dueño).
+   - Timeout de 15 s (revisión 9-dic: antes 5 s). La activación encadena hasta 4 llamadas a Google de 3 s cada una.
 5. **Integrity:** solo al activar y en los contadores. Con 10.000 verificaciones al día sobra. Si se agota la cuota, los contadores se descartan y la activación pide reintentar.
 6. **Cuotas por familia** en DynamoDB (§7). Un token de compra cubre 3 niños como máximo.
 7. **DynamoDB:** *maximum throughput* de 50 RRU y 50 WRU. Es el techo de gasto duro de la tabla.
@@ -169,7 +176,7 @@ El cliente reintenta al día siguiente y nunca en bucle.
 | Sincronización | Al abrir la app, si hay red y el último envío es de antes de hoy. Sin trabajos en segundo plano. *shortcut: añadir WorkManager si los informes llegan tarde* |
 | Voz | Con `Funcion.vocesNaturales` y el paquete descargado suena el MP3; si no, `flutter_tts` como hoy |
 | Legal | `PRIVACIDAD.md`, `TERMINOS_Y_CONDICIONES.md`, `textos_legales.dart` (`versionLegal` 1.4.0) y la web publicada, todo a la vez |
-| Versión | `1.0.0+1` (D-3) |
+| Versión | `1.0.0+1` (D-3) sin nube; la versión con nube es `1.1.0+2` (revisión 9-dic, Plan 7). `versionApp` de los contadores es siempre igual a `pubspec.yaml` sin el `+build` |
 
 **Fin de la suscripción (decisión del agente):**
 - Deja de subir.
@@ -189,6 +196,8 @@ El cliente reintenta al día siguiente y nunca en bucle.
 
 - Suscripción mensual con **7 días de prueba gratis**. Google limita la prueba a una por cuenta.
 - El precio y los países los fija el dueño. El pitch dice CLP 10.500.
+- (revisión 9-dic) **Divulgación antes de comprar:** la pantalla dice que es una suscripción mensual con renovación automática, que tras la prueba de 7 días se cobra el precio que muestra Google Play cada mes hasta cancelarla, y cómo cancelarla. Sin precio de Play no se muestra el botón de compra (Plan 3, Tarea 5).
+- (revisión 9-dic) **Uso sin red:** el teléfono recuerda 3 días el último «premium» confirmado por Play, para que las voces sigan sonando sin internet. La nube no depende de esto: la verifica el servidor (Plan 3, Tarea 3). **NO VERIFICADO:** qué devuelve `restorePurchases` sin red.
 
 ## 12. Pruebas
 
