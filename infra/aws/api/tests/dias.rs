@@ -199,3 +199,11 @@ async fn si_google_falla_da_500_y_no_cambia_la_familia() {
     let f = e.almacen.familias.lock().unwrap()[FID].clone();
     assert_eq!((f.hasta, f.fin), (antes.hasta, antes.fin));
 }
+
+#[tokio::test]
+async fn google_dice_activa_pero_con_fin_pasado_escribir_da_402() {
+    // Defensa: el acceso nunca pasa de `fin`, diga lo que diga el estado.
+    let (e, ahora) = cache_vencida().await;
+    e.google.suscripcion.lock().unwrap().as_mut().unwrap().fin = ahora - 1;
+    assert_eq!(put(&e, &[(D0, b"x")], ahora).await, 402);
+}

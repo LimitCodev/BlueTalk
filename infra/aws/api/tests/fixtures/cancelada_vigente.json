@@ -1,0 +1,17 @@
+{
+  "kind": "androidpublisher#subscriptionPurchaseV2",
+  "regionCode": "MX",
+  "startTime": "2026-11-26T10:00:00Z",
+  "subscriptionState": "SUBSCRIPTION_STATE_CANCELED",
+  "latestOrderId": "GPA.0000-0000-0000-00006",
+  "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+  "canceledStateContext": { "userInitiatedCancellation": { "cancelTime": "2026-12-01T08:00:00Z" } },
+  "lineItems": [
+    {
+      "productId": "bluetalk_familia",
+      "expiryTime": "2026-12-26T10:00:00Z",
+      "autoRenewingPlan": { "autoRenewEnabled": false },
+      "offerDetails": { "basePlanId": "mensual" }
+    }
+  ]
+}

@@ -18,7 +18,7 @@ pub async fn exigir_vigencia<A: Almacen, G: Google>(e: &Estado<A, G>, f: &Famili
         return Ok(());
     }
     let s = e.google.suscripcion(&f.token).await?;
-    if s.activa && s.producto == e.cfg.producto {
+    if s.activa && s.producto == e.cfg.producto && s.fin > ahora {
         return e.almacen.vigencia(&f.fid, s.fin.min(ahora + CACHE_SUSCRIPCION), s.fin).await;
     }
     match uso {

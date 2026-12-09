@@ -112,7 +112,11 @@ pub fn leer_suscripcion(json: &str, producto: &str) -> R<Suscripcion> {
         let t = i.expiry_time.as_deref().and_then(segundos_rfc3339).ok_or_else(|| interno("suscripción: expiryTime"))?;
         fin = fin.max(Some(t));
     }
-    let estado_activo = matches!(s.subscription_state.as_str(), "SUBSCRIPTION_STATE_ACTIVE" | "SUBSCRIPTION_STATE_IN_GRACE_PERIOD");
+    let estado_activo = matches!(
+        s.subscription_state.as_str(),
+        // CANCELED: cancelada pero sin vencer; Google mantiene el acceso hasta expiryTime.
+        "SUBSCRIPTION_STATE_ACTIVE" | "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" | "SUBSCRIPTION_STATE_CANCELED"
+    );
     let producto = match fin {
         Some(_) => producto.to_string(),
         None => s.line_items.first().map(|i| i.product_id.clone()).unwrap_or_default(),

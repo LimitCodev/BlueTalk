@@ -79,7 +79,7 @@ pub async fn activar<A: Almacen, G: Google>(e: &Estado<A, G>, cuerpo: &[u8], aho
     verificar_integridad(e, &p.integridad, &format!("{}|{}", p.fid, p.wh), ahora).await?;
 
     let s = e.google.suscripcion(&p.compra).await?;
-    if !s.activa || s.producto != e.cfg.producto {
+    if !s.activa || s.producto != e.cfg.producto || s.fin <= ahora {
         return Err(ErrorApi::Suscripcion);
     }
 

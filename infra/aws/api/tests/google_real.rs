@@ -68,6 +68,14 @@ fn cancelada_y_vencida_no_es_activa() {
 }
 
 #[test]
+fn cancelada_con_periodo_pagado_sigue_activa_hasta_expiry() {
+    // Google: CANCELED = cancelada pero sin vencer; el acceso dura hasta expiryTime.
+    let s = leer_suscripcion(&fixture("cancelada_vigente.json"), PRODUCTO).unwrap();
+    assert!(s.activa);
+    assert_eq!(s.fin, 1_798_279_200); // 2026-12-26T10:00:00Z
+}
+
+#[test]
 fn otro_producto_no_es_activa() {
     let s = leer_suscripcion(&fixture("otro_producto.json"), PRODUCTO).unwrap();
     assert!(!s.activa);

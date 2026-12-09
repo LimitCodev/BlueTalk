@@ -137,6 +137,13 @@ async fn suscripcion_inactiva_o_de_otro_producto_da_402() {
     let r = atender(&e, pet("POST", "/v1/familia", None, &cuerpo_alta(FID, WTOK, "c")), AHORA).await;
     assert_eq!(r.estado, 402);
     assert!(e.almacen.familias.lock().unwrap().is_empty());
+
+    // «Activa» con el periodo ya terminado tampoco da de alta.
+    let e = estado();
+    e.google.suscripcion.lock().unwrap().as_mut().unwrap().fin = AHORA;
+    let r = atender(&e, pet("POST", "/v1/familia", None, &cuerpo_alta(FID, WTOK, "c")), AHORA).await;
+    assert_eq!(r.estado, 402);
+    assert!(e.almacen.familias.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
