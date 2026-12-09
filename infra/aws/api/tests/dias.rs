@@ -1,5 +1,5 @@
 mod comun;
-use bluetalk_api::b64;
+use aws_smithy_types::base64;
 use bluetalk_api::estado::Almacen;
 use bluetalk_api::rutas::atender;
 use comun::*;
@@ -14,7 +14,7 @@ async fn familia_activa() -> Est {
 }
 
 fn cuerpo_dias(dias: &[(&str, &[u8])]) -> Vec<u8> {
-    let v: Vec<_> = dias.iter().map(|(d, b)| serde_json::json!({ "d": d, "b": b64::codificar(b) })).collect();
+    let v: Vec<_> = dias.iter().map(|(d, b)| serde_json::json!({ "d": d, "b": base64::encode(b) })).collect();
     serde_json::to_vec(&serde_json::json!({ "dias": v })).unwrap()
 }
 
@@ -27,15 +27,12 @@ async fn get(e: &Est, consulta: &str, ahora: u64) -> (u16, serde_json::Value) {
     (r.estado, serde_json::from_slice(&r.cuerpo).unwrap_or_default())
 }
 
-#[test]
-fn base64_vectores_conocidos() {
-    assert_eq!(b64::codificar(b"Man"), "TWFu");
-    assert_eq!(b64::codificar(b"Ma"), "TWE=");
-    assert_eq!(b64::codificar(b"M"), "TQ==");
-    assert_eq!(b64::decodificar("TWE=").unwrap(), b"Ma");
-    assert_eq!(b64::decodificar("").unwrap(), b"");
-    for malo in ["TWE", "TW=E", "T===", "TW*=", "====", "TWFu\n"] {
-        assert!(b64::decodificar(malo).is_none(), "{malo}");
+#[tokio::test]
+async fn base64_sin_relleno_o_con_caracteres_ajenos_da_400() {
+    let e = familia_activa().await;
+    for malo in ["TWE", "TW=E", "T===", "TW*=", "====", "TWFu\n", "TW E="] {
+        let cuerpo = serde_json::to_vec(&serde_json::json!({ "dias": [{ "d": D0, "b": malo }] })).unwrap();
+        assert_eq!(atender(&e, pet("PUT", "/v1/dias", Some(AUTH), &cuerpo), AHORA).await.estado, 400, "{malo:?}");
     }
 }
 

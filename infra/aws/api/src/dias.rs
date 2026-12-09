@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use crate::auth::familia_autenticada;
-use crate::b64;
+use aws_smithy_types::base64;
 use crate::cuotas;
 use crate::error::ErrorApi;
 use crate::estado::{Almacen, Estado, Google};
@@ -41,7 +41,7 @@ pub async fn subir<A: Almacen, G: Google>(e: &Estado<A, G>, auth: Option<&str>, 
         if !es_dia_valido(&d) || d > ultimo || dias.iter().any(|(x, _)| *x == d) {
             return Err(ErrorApi::Peticion);
         }
-        let bytes = b64::decodificar(&b).filter(|x| !x.is_empty()).ok_or(ErrorApi::Peticion)?;
+        let bytes = base64::decode(&b).ok().filter(|x| !x.is_empty()).ok_or(ErrorApi::Peticion)?;
         if bytes.len() > BLOQUE_MAX {
             return Err(ErrorApi::Grande);
         }
@@ -70,7 +70,7 @@ pub async fn bajar<A: Almacen, G: Google>(e: &Estado<A, G>, auth: Option<&str>, 
         .leer_dias(&f.fid, desde, DIAS_POR_LECTURA)
         .await?
         .into_iter()
-        .map(|(d, b)| serde_json::json!({ "d": d, "b": b64::codificar(&b) }))
+        .map(|(d, b)| serde_json::json!({ "d": d, "b": base64::encode(&b) }))
         .collect();
     Ok(Respuesta::json(200, &serde_json::json!({ "dias": dias })))
 }
